@@ -1,0 +1,1238 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Award,
+  Ban,
+  Building2,
+  CheckCheck,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Download,
+  FileText,
+  Layers,
+  Printer,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  BudgetCeiling,
+  BudgetRecord,
+  DepartmentUnit,
+  EXPENSE_CATEGORIES,
+  FiscalYear,
+  RECORD_STATUS_OPTIONS,
+  RecordStatus,
+} from '../types/budget';
+import {
+  ExecutiveUnitExportRow,
+  exportExecutiveSummaryToCSV,
+  formatCompactTHB,
+  formatCurrencyTHB,
+  formatPercent,
+  formatThaiDate,
+  getPrimaryFiscalQuarter,
+} from '../utils/formatters';
+
+interface ExecutiveReportProps {
+  fiscalYear: FiscalYear;
+  periodLabel: string;
+  selectedUnitId: string;
+  units: DepartmentUnit[];
+  yearRecords: BudgetRecord[];
+  yearCeilings: BudgetCeiling[];
+  onSelectUnit: (unitId: string) => void;
+}
+
+interface UnitSummaryRow extends ExecutiveUnitExportRow {
+  unitId: string;
+  inProgressCount: number;
+  plannedCount: number;
+  cancelledCount: number;
+  ceilingAmount: number;
+  plannedAmount: number;
+  statusTone: 'emerald' | 'blue' | 'amber' | 'rose' | 'slate';
+}
+
+function getStatusVisual(status: RecordStatus) {
+  switch (status) {
+    case 'ดำเนินการเรียบร้อยแล้ว':
+      return {
+        icon: CheckCheck,
+        textClass: 'text-teal-700 dark:text-teal-300',
+        barClass: 'bg-teal-500',
+      };
+    case 'เบิกจ่ายแล้ว':
+      return {
+        icon: CheckCircle2,
+        textClass: 'text-emerald-700 dark:text-emerald-300',
+        barClass: 'bg-emerald-500',
+      };
+    case 'อยู่ระหว่างดำเนินการ':
+      return {
+        icon: Clock,
+        textClass: 'text-amber-700 dark:text-amber-300',
+        barClass: 'bg-amber-500',
+      };
+    case 'ชะลอ/ยกเลิก':
+      return {
+        icon: Ban,
+        textClass: 'text-slate-600 dark:text-slate-300',
+        barClass: 'bg-slate-400 dark:bg-slate-500',
+      };
+    default:
+      return {
+        icon: FileText,
+        textClass: 'text-blue-700 dark:text-blue-300',
+        barClass: 'bg-blue-500',
+      };
+  }
+}
+
+export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
+  fiscalYear,
+  periodLabel,
+  selectedUnitId,
+  units,
+  yearRecords,
+  yearCeilings,
+  onSelectUnit,
+}) => {
+  const [detailTab, setDetailTab] = useState<'units' | 'sections' | 'approval' | 'categories'>('units');
+
+  const centralCeiling = useMemo(
+    () =>
+      yearCeilings
+        .filter((c) => c.unitId === 'ALL')
+        .reduce((s, c) => s + c.allocatedAmount, 0),
+    [yearCeilings]
+  );
+
+  // Compute Unit-by-Unit Executive Performance Matrix
+  const unitRows: UnitSummaryRow[] = useMemo(() => {
+    return units.map((unit) => {
+      const unitRecs = yearRecords.filter((r) => r.unitId === unit.id);
+      const activeRecs = unitRecs.filter((r) => r.status !== 'ชะลอ/ยกเลิก');
+
+      const ceilingAmount = yearCeilings
+        .filter((c) => c.unitId === unit.id)
+        .reduce((s, c) => s + c.allocatedAmount, 0);
+
+      const plannedAmount = activeRecs.reduce((s, r) => s + r.plannedAmount, 0);
+      const disbursedTotal = activeRecs.reduce((s, r) => s + r.disbursedAmount, 0);
+
+      const allocatedTotal = ceilingAmount + plannedAmount;
+      const remainingTotal = allocatedTotal - disbursedTotal;
+      const disbursementPct =
+        allocatedTotal > 0 ? (disbursedTotal / allocatedTotal) * 100 : disbursedTotal > 0 ? 100 : 0;
+
+      const completedCount = unitRecs.filter(
+        (r) => r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+      ).length;
+      const inProgressCount = unitRecs.filter(
+        (r) => r.status === 'อยู่ระหว่างดำเนินการ'
+      ).length;
+      const plannedCount = unitRecs.filter(
+        (r) => r.status === 'วางแผน / รอดำเนินการ'
+      ).length;
+      const cancelledCount = unitRecs.filter((r) => r.status === 'ชะลอ/ยกเลิก').length;
+
+      let statusLabel = 'ยังไม่มีรายการ';
+      let statusTone: UnitSummaryRow['statusTone'] = 'slate';
+
+      if (allocatedTotal > 0 && disbursedTotal > allocatedTotal) {
+        statusLabel = 'เบิกจ่ายเกินวงเงิน';
+        statusTone = 'rose';
+      } else if (unitRecs.length === 0 && ceilingAmount === 0) {
+        statusLabel = 'ยังไม่มีรายการ';
+        statusTone = 'slate';
+      } else if (disbursementPct >= 80) {
+        statusLabel = 'เบิกจ่ายสูงตามเป้า';
+        statusTone = 'emerald';
+      } else if (disbursementPct >= 40) {
+        statusLabel = 'ดำเนินการต่อเนื่อง';
+        statusTone = 'blue';
+      } else if (allocatedTotal > 0 || unitRecs.length > 0) {
+        statusLabel = 'ควรเร่งรัดเบิกจ่าย';
+        statusTone = 'amber';
+      }
+
+      return {
+        unitId: unit.id,
+        unitName: unit.name,
+        projectCount: unitRecs.length,
+        completedCount,
+        inProgressCount,
+        plannedCount,
+        cancelledCount,
+        ceilingAmount,
+        plannedAmount,
+        allocatedTotal,
+        disbursedTotal,
+        remainingTotal,
+        disbursementPct,
+        statusLabel,
+        statusTone,
+      };
+    });
+  }, [units, yearCeilings, yearRecords]);
+
+  // Overall Totals (including Central Ceiling if set)
+  const overallTotals = useMemo(() => {
+    const unitAllocated = unitRows.reduce((s, r) => s + r.allocatedTotal, 0);
+    const totalAllocatedWithCentral = unitAllocated + centralCeiling;
+    const totalDisbursed = unitRows.reduce((s, r) => s + r.disbursedTotal, 0);
+    const totalRemaining = totalAllocatedWithCentral - totalDisbursed;
+    const overallPct =
+      totalAllocatedWithCentral > 0 ? (totalDisbursed / totalAllocatedWithCentral) * 100 : 0;
+
+    const totalProjects = yearRecords.length;
+    const activeProjects = yearRecords.filter((r) => r.status !== 'ชะลอ/ยกเลิก').length;
+    const completedProjects = yearRecords.filter(
+      (r) => r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+    ).length;
+    const inProgressProjects = yearRecords.filter(
+      (r) => r.status === 'อยู่ระหว่างดำเนินการ'
+    ).length;
+    const waitingProjects = yearRecords.filter(
+      (r) => r.status === 'วางแผน / รอดำเนินการ'
+    ).length;
+    const completionRate = activeProjects > 0 ? (completedProjects / activeProjects) * 100 : 0;
+
+    return {
+      unitAllocated,
+      totalAllocatedWithCentral,
+      totalDisbursed,
+      totalRemaining,
+      overallPct,
+      totalProjects,
+      activeProjects,
+      completedProjects,
+      inProgressProjects,
+      waitingProjects,
+      completionRate,
+    };
+  }, [centralCeiling, unitRows, yearRecords]);
+
+  // Top Performer & Watchlist Unit
+  const { topUnit, watchlistUnit } = useMemo(() => {
+    const activeUnits = unitRows.filter((u) => u.allocatedTotal > 0 || u.disbursedTotal > 0);
+    if (activeUnits.length === 0) {
+      return { topUnit: null, watchlistUnit: null };
+    }
+    const sortedDesc = [...activeUnits].sort(
+      (a, b) => b.disbursementPct - a.disbursementPct || b.disbursedTotal - a.disbursedTotal
+    );
+    const overBudget = activeUnits.find((u) => u.remainingTotal < 0);
+    const lowestWithAllocation = [...activeUnits]
+      .filter((u) => u.allocatedTotal > 0)
+      .sort((a, b) => a.disbursementPct - b.disbursementPct)[0];
+
+    return {
+      topUnit: sortedDesc[0],
+      watchlistUnit: overBudget || lowestWithAllocation || null,
+    };
+  }, [unitRows]);
+
+  // Status Breakdown across all 5 statuses
+  const statusBreakdown = useMemo(() => {
+    const totalCount = Math.max(yearRecords.length, 1);
+    return RECORD_STATUS_OPTIONS.map((status) => {
+      const matched = yearRecords.filter((r) => r.status === status);
+      const amount = matched.reduce(
+        (s, r) => s + (r.plannedAmount || r.disbursedAmount),
+        0
+      );
+      return {
+        status,
+        count: matched.length,
+        sharePct: (matched.length / totalCount) * 100,
+        amount,
+        ...getStatusVisual(status),
+      };
+    });
+  }, [yearRecords]);
+
+  // Quarterly Summary
+  const quarterlySummary = useMemo(() => {
+    const quarters: Array<{ key: 'Q1' | 'Q2' | 'Q3' | 'Q4'; label: string }> = [
+      { key: 'Q1', label: 'ไตรมาส 1 (ต.ค. – ธ.ค.)' },
+      { key: 'Q2', label: 'ไตรมาส 2 (ม.ค. – มี.ค.)' },
+      { key: 'Q3', label: 'ไตรมาส 3 (เม.ย. – มิ.ย.)' },
+      { key: 'Q4', label: 'ไตรมาส 4 (ก.ค. – ก.ย.)' },
+    ];
+    return quarters.map((q) => {
+      const qRecs = yearRecords.filter(
+        (r) => r.status !== 'ชะลอ/ยกเลิก' && getPrimaryFiscalQuarter(r) === q.key
+      );
+      const planned = qRecs.reduce((s, r) => s + r.plannedAmount, 0);
+      const disbursed = qRecs.reduce((s, r) => s + r.disbursedAmount, 0);
+      const completed = qRecs.filter(
+        (r) => r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+      ).length;
+      return {
+        ...q,
+        count: qRecs.length,
+        completed,
+        planned,
+        disbursed,
+        execPct: planned > 0 ? (disbursed / planned) * 100 : disbursed > 0 ? 100 : 0,
+      };
+    });
+  }, [yearRecords]);
+
+  // Budget Section & Output Breakdown (งบดำเนินงาน / ผลผลิตที่ 1-2 / งบฝึกอบรม)
+  const sectionOutputBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        section: string;
+        output: string;
+        count: number;
+        completedCount: number;
+        planned: number;
+        disbursed: number;
+      }
+    >();
+
+    for (const r of yearRecords) {
+      if (r.status === 'ชะลอ/ยกเลิก') continue;
+      const section = (r.budgetSection || 'งบดำเนินงาน').trim();
+      const output = (r.outputName || (section === 'งบฝึกอบรม' ? 'โครงการฝึกอบรมบุคลากรกรมการพัฒนาชุมชน' : 'งานบริหารทั่วไป / อื่นๆ')).trim();
+      const key = `${section}::${output}`;
+      const prev = map.get(key) || {
+        key,
+        section,
+        output,
+        count: 0,
+        completedCount: 0,
+        planned: 0,
+        disbursed: 0,
+      };
+      const done = Boolean(
+        r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+      );
+      prev.count += 1;
+      if (done) prev.completedCount += 1;
+      prev.planned += r.plannedAmount;
+      prev.disbursed += r.disbursedAmount;
+      map.set(key, prev);
+    }
+
+    return Array.from(map.values()).map((row) => ({
+      ...row,
+      execPct: row.planned > 0 ? (row.disbursed / row.planned) * 100 : row.disbursed > 0 ? 100 : 0,
+    }));
+  }, [yearRecords]);
+
+  // Approval Status Breakdown (กง.เขียนโครงการ / กลุ่มงานรับคืน / ฯลฯ)
+  const approvalBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        stage: string;
+        count: number;
+        completedCount: number;
+        planned: number;
+        disbursed: number;
+      }
+    >();
+
+    for (const r of yearRecords) {
+      if (r.status === 'ชะลอ/ยกเลิก') continue;
+      const stage = (r.approvalStatus || 'ไม่ระบุสถานะขออนุมัติ').trim();
+      const prev = map.get(stage) || {
+        stage,
+        count: 0,
+        completedCount: 0,
+        planned: 0,
+        disbursed: 0,
+      };
+      const done = Boolean(
+        r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+      );
+      prev.count += 1;
+      if (done) prev.completedCount += 1;
+      prev.planned += r.plannedAmount;
+      prev.disbursed += r.disbursedAmount;
+      map.set(stage, prev);
+    }
+
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || b.planned - a.planned);
+  }, [yearRecords]);
+
+  // Category Breakdown
+  const categoryBreakdown = useMemo(() => {
+    return EXPENSE_CATEGORIES.map((cat) => {
+      const catRecs = yearRecords.filter(
+        (r) => r.category === cat.name && r.status !== 'ชะลอ/ยกเลิก'
+      );
+      const planned = catRecs.reduce((s, r) => s + r.plannedAmount, 0);
+      const disbursed = catRecs.reduce((s, r) => s + r.disbursedAmount, 0);
+      return {
+        ...cat,
+        count: catRecs.length,
+        planned,
+        disbursed,
+        sharePct:
+          overallTotals.totalDisbursed > 0
+            ? (disbursed / overallTotals.totalDisbursed) * 100
+            : 0,
+      };
+    });
+  }, [overallTotals.totalDisbursed, yearRecords]);
+
+  // High-value pending / in-progress projects for executive attention
+  const priorityProjects = useMemo(() => {
+    return yearRecords
+      .filter(
+        (r) => r.status === 'วางแผน / รอดำเนินการ' || r.status === 'อยู่ระหว่างดำเนินการ'
+      )
+      .map((r) => ({
+        ...r,
+        amount: r.plannedAmount || r.disbursedAmount,
+      }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 5);
+  }, [yearRecords]);
+
+  const maxUnitScale = useMemo(() => {
+    return Math.max(
+      ...unitRows.map((r) => Math.max(r.allocatedTotal, r.disbursedTotal)),
+      1
+    );
+  }, [unitRows]);
+
+  const overBudgetUnits = useMemo(
+    () => unitRows.filter((u) => u.remainingTotal < 0),
+    [unitRows]
+  );
+
+  return (
+    <section
+      id="executive-report"
+      aria-label="Dashboard รายงานผู้บริหาร"
+      className="print-reset rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900"
+    >
+      {/* Executive Header */}
+      <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 lg:flex-row lg:items-center lg:justify-between dark:border-slate-800">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/50 dark:text-indigo-300">
+            <ClipboardList className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900 sm:text-lg dark:text-white">
+              Dashboard รายงานผู้บริหาร · ปีงบประมาณ พ.ศ. {fiscalYear}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              ช่วงเวลา: {periodLabel} · ครอบคลุม {units.length} หน่วยงาน/สังกัด · รายการนำเสนอ{' '}
+              {yearRecords.length} รายการ
+            </p>
+          </div>
+        </div>
+
+        <div className="no-print flex flex-wrap items-center gap-2">
+          {selectedUnitId !== 'ALL' && (
+            <button
+              type="button"
+              onClick={() => onSelectUnit('ALL')}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 whitespace-nowrap shrink-0 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
+            >
+              แสดงเปรียบเทียบทุกหน่วยงาน
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => exportExecutiveSummaryToCSV(unitRows, fiscalYear, periodLabel)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+          >
+            <Download className="h-3.5 w-3.5" />
+            ส่งออกสรุปผู้บริหาร (CSV)
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            พิมพ์รายงานผู้บริหาร
+          </button>
+        </div>
+      </div>
+
+      {/* Band 1: 4-Column Executive Key Indicator Strip */}
+      <div className="grid grid-cols-1 divide-y divide-slate-200 border-b border-slate-200 sm:grid-cols-2 sm:divide-y-0 sm:divide-x xl:grid-cols-4 dark:divide-slate-800 dark:border-slate-800">
+        {/* Metric 1: Execution Rate */}
+        <div className="p-5">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>อัตราเบิกจ่ายเทียบงบรวม</span>
+            <TrendingUp className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+          </div>
+          <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-white">
+            {formatPercent(overallTotals.overallPct)}
+          </div>
+          <div className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 font-mono-num">
+            เบิกจ่าย ฿{formatCompactTHB(overallTotals.totalDisbursed)} / ฿
+            {formatCompactTHB(overallTotals.totalAllocatedWithCentral)}
+          </div>
+          <div className="mt-2 flex items-center gap-1.5 text-xs font-medium">
+            {overallTotals.totalRemaining < 0 ? (
+              <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-300">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                เกินกรอบงบ ฿{formatCurrencyTHB(Math.abs(overallTotals.totalRemaining), true)}
+              </span>
+            ) : overallTotals.overallPct >= 80 ? (
+              <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                เบิกจ่ายใกล้ครบตามเป้าหมาย
+              </span>
+            ) : overallTotals.totalDisbursed > 0 ? (
+              <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300">
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                คงเหลือเบิกจ่าย ฿{formatCompactTHB(overallTotals.totalRemaining)}
+              </span>
+            ) : (
+              <span className="text-slate-500 dark:text-slate-400">
+                ยังไม่มีการเบิกจ่ายในช่วงเวลาที่เลือก
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Metric 2: Plan / Project Completion */}
+        <div className="p-5">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>ผลสัมฤทธิ์แผนงาน / โครงการ</span>
+            <CheckCheck className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+          </div>
+          <div className="mt-2 font-mono-num text-2xl font-bold text-slate-900 dark:text-white">
+            {formatPercent(overallTotals.completionRate)}
+          </div>
+          <div className="mt-1.5 text-xs text-slate-600 dark:text-slate-300 font-mono-num">
+            เสร็จสิ้น/เบิกแล้ว {overallTotals.completedProjects} จาก {overallTotals.activeProjects}{' '}
+            รายการที่เดินหน้า
+          </div>
+          <div className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+            อยู่ระหว่างดำเนินการ {overallTotals.inProgressProjects} · รอดำเนินการ{' '}
+            {overallTotals.waitingProjects}
+          </div>
+        </div>
+
+        {/* Metric 3: Top Disbursing Unit */}
+        <div className="p-5">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>หน่วยงานเบิกจ่ายเด่นสุด</span>
+            <Award className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          {topUnit ? (
+            <>
+              <div className="mt-2 font-mono-num text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                {formatPercent(topUnit.disbursementPct)}
+              </div>
+              <div className="mt-1.5 truncate text-xs font-semibold text-slate-900 dark:text-white">
+                {topUnit.unitName}
+              </div>
+              <div className="mt-1 text-xs font-mono-num text-slate-600 dark:text-slate-300">
+                เบิกจ่ายสะสม ฿{formatCurrencyTHB(topUnit.disbursedTotal, true)}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-2 text-2xl font-bold text-slate-400 dark:text-slate-500">-</div>
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                ยังไม่มีข้อมูลเปรียบเทียบรายหน่วยงาน
+              </p>
+            </>
+          )}
+        </div>
+
+        {/* Metric 4: Watchlist / Priority Follow-up */}
+        <div className="p-5">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+            <span>หน่วยงานที่ควรติดตามใกล้ชิด</span>
+            <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+          </div>
+          {watchlistUnit ? (
+            <>
+              <div
+                className={`mt-2 font-mono-num text-2xl font-bold ${
+                  watchlistUnit.remainingTotal < 0
+                    ? 'text-rose-600 dark:text-rose-300'
+                    : 'text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {formatPercent(watchlistUnit.disbursementPct)}
+              </div>
+              <div className="mt-1.5 truncate text-xs font-semibold text-slate-900 dark:text-white">
+                {watchlistUnit.unitName}
+              </div>
+              <div className="mt-1 text-xs font-mono-num text-slate-600 dark:text-slate-300">
+                {watchlistUnit.remainingTotal < 0
+                  ? `เกินงบ ฿${formatCurrencyTHB(Math.abs(watchlistUnit.remainingTotal), true)}`
+                  : `คงเหลืออีก ฿${formatCurrencyTHB(watchlistUnit.remainingTotal, true)}`}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mt-2 text-2xl font-bold text-slate-400 dark:text-slate-500">-</div>
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+                ยังไม่มีหน่วยงานที่ต้องเร่งรัดพิเศษ
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Band 2: Comparative Unit Bars (Left) + Status & Quarterly Execution (Right) */}
+      <div className="grid grid-cols-1 divide-y divide-slate-200 border-b border-slate-200 lg:grid-cols-12 lg:divide-y-0 lg:divide-x dark:divide-slate-800 dark:border-slate-800">
+        {/* Left: 7 Units Comparative Disbursement */}
+        <div className="p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
+            <div className="flex items-center gap-2">
+              <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                เปรียบเทียบการใช้งบประมาณรายหน่วยงาน / สังกัด (คลิกเพื่อกรอง)
+              </h3>
+            </div>
+            <span className="text-[11px] text-slate-600 dark:text-slate-300">
+              งบรวมส่วนกลาง (ไม่แยกหน่วยงาน): ฿{formatCurrencyTHB(centralCeiling, true)}
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {unitRows.map((row) => {
+              const isSelected = selectedUnitId === row.unitId;
+              const allocatedWidthPct =
+                row.allocatedTotal > 0
+                  ? Math.max(4, (row.allocatedTotal / maxUnitScale) * 100)
+                  : 0;
+              const fillPct = Math.min(100, Math.max(0, row.disbursementPct));
+              const fillBarColor =
+                row.statusTone === 'rose'
+                  ? 'bg-rose-500'
+                  : row.statusTone === 'emerald'
+                    ? 'bg-emerald-500'
+                    : row.statusTone === 'amber'
+                      ? 'bg-amber-500'
+                      : 'bg-blue-600';
+
+              return (
+                <button
+                  key={row.unitId}
+                  type="button"
+                  onClick={() =>
+                    onSelectUnit(selectedUnitId === row.unitId ? 'ALL' : row.unitId)
+                  }
+                  className={`block w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                    isSelected
+                      ? 'border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40'
+                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {row.unitName}
+                    </span>
+                    <div className="flex items-center gap-3 font-mono-num text-xs">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        เบิกจ่าย ฿{formatCurrencyTHB(row.disbursedTotal, true)} / ฿
+                        {formatCurrencyTHB(row.allocatedTotal, true)}
+                      </span>
+                      <span
+                        className={`font-bold ${
+                          row.statusTone === 'rose'
+                            ? 'text-rose-600 dark:text-rose-300'
+                            : row.statusTone === 'emerald'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : row.statusTone === 'amber'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : row.statusTone === 'blue'
+                                  ? 'text-blue-700 dark:text-blue-300'
+                                  : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {formatPercent(row.disbursementPct)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Proportional Track */}
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                    {row.allocatedTotal > 0 ? (
+                      <div
+                        className="h-full rounded-full bg-slate-300/80 dark:bg-slate-700"
+                        style={{ width: `${allocatedWidthPct}%` }}
+                      >
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${fillBarColor}`}
+                          style={{ width: `${fillPct}%` }}
+                        />
+                      </div>
+                    ) : row.disbursedTotal > 0 ? (
+                      <div
+                        className={`h-full rounded-full ${fillBarColor}`}
+                        style={{
+                          width: `${Math.min(100, (row.disbursedTotal / maxUnitScale) * 100)}%`,
+                        }}
+                      />
+                    ) : null}
+                  </div>
+
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>
+                      {row.projectCount} รายการ · เสร็จสิ้น/เบิกแล้ว {row.completedCount} ·
+                      กำลังดำเนินการ {row.inProgressCount}
+                    </span>
+                    <span>{row.statusLabel}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Right: Status Breakdown & Quarterly Execution */}
+        <div className="flex flex-col divide-y divide-slate-200 lg:col-span-5 dark:divide-slate-800">
+          {/* Status Distribution */}
+          <div className="p-5">
+            <div className="flex items-center gap-2 pb-3.5">
+              <Layers className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                สรุปตามสถานะการดำเนินงาน (5 สถานะ)
+              </h3>
+            </div>
+
+            <div className="space-y-3">
+              {statusBreakdown.map((item) => {
+                const IconComp = item.icon;
+                return (
+                  <div key={item.status} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-medium ${item.textClass}`}
+                      >
+                        <IconComp className="h-3.5 w-3.5 shrink-0" />
+                        {item.status}
+                      </span>
+                      <span className="font-mono-num text-slate-700 dark:text-slate-200">
+                        <strong>{item.count}</strong> รายการ · ฿{formatCompactTHB(item.amount)} (
+                        {formatPercent(item.sharePct)})
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${item.barClass}`}
+                        style={{ width: `${item.count > 0 ? Math.max(3, item.sharePct) : 0}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Quarterly Summary Table */}
+          <div className="flex-1 p-5">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white pb-3">
+              สรุปผลการเบิกจ่ายรายไตรมาส (พ.ศ. {fiscalYear})
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left font-semibold text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                    <th className="py-2 pr-2">ไตรมาส</th>
+                    <th className="py-2 px-2 text-right">รายการ</th>
+                    <th className="py-2 px-2 text-right">แผนงบ (฿)</th>
+                    <th className="py-2 pl-2 text-right">เบิกจ่ายจริง (฿)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {quarterlySummary.map((q) => (
+                    <tr key={q.key}>
+                      <td className="py-2.5 pr-2 font-medium text-slate-800 dark:text-slate-200">
+                        {q.label}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num text-slate-700 dark:text-slate-300">
+                        {q.count}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                        {formatCompactTHB(q.planned)}
+                      </td>
+                      <td className="py-2.5 pl-2 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
+                        {formatCompactTHB(q.disbursed)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Band 3: Detailed Breakdown Matrix (Units / Sections & Outputs / Approval Status / Categories) */}
+      <div className="border-b border-slate-200 p-5 dark:border-slate-800">
+        <div className="flex flex-col gap-3 pb-4 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 sm:text-base dark:text-white">
+              {detailTab === 'units'
+                ? 'ตารางรายงานสรุปงบประมาณและผลดำเนินงานรายกลุ่มงานอย่างละเอียด'
+                : detailTab === 'sections'
+                  ? 'ตารางสรุปตามหมวดงบและผลผลิต (งบดำเนินงาน / งบฝึกอบรม)'
+                  : detailTab === 'approval'
+                    ? 'ตารางสรุปสถานะขออนุมัติโครงการ (ติดตามการส่งต่อ กง.ปสผ.)'
+                    : 'ตารางสรุปงบประมาณตามหมวดรายจ่าย'}
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+              แสดงยอดกรอบงบประมาณ แผนโครงการ ผลเบิกจ่ายจริง คงเหลือ และสถานะภาพรวมสำหรับนำเสนอผู้บริหาร
+            </p>
+          </div>
+
+          <div className="no-print flex flex-wrap items-center gap-1 self-start rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+            <button
+              type="button"
+              onClick={() => setDetailTab('units')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                detailTab === 'units'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              รายกลุ่มงาน (7 หน่วยงาน)
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailTab('sections')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                detailTab === 'sections'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              ตามหมวดงบ / ผลผลิต
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailTab('approval')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                detailTab === 'approval'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              สถานะขออนุมัติ
+            </button>
+            <button
+              type="button"
+              onClick={() => setDetailTab('categories')}
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                detailTab === 'categories'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              หมวดรายจ่าย
+            </button>
+          </div>
+        </div>
+
+        {detailTab === 'units' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                  <th className="px-3 py-3">หน่วยงาน / สังกัด</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">ทั้งหมด</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">เสร็จสิ้น/เบิกแล้ว</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">กำลังทำ/รอ</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">กรอบงบ+แผน (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">เบิกจ่ายจริง (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">คงเหลือ (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">อัตราเบิกจ่าย</th>
+                  <th className="px-3 py-3 whitespace-nowrap">ประเมินผลภาพรวม</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {unitRows.map((r) => (
+                  <tr
+                    key={r.unitId}
+                    className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                  >
+                    <td className="px-3 py-3 font-semibold text-slate-900 dark:text-white">
+                      {r.unitName}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                      {r.projectCount}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-300">
+                      {r.completedCount}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-amber-700 dark:text-amber-300">
+                      {r.inProgressCount + r.plannedCount}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                      {formatCurrencyTHB(r.allocatedTotal, true)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
+                      {formatCurrencyTHB(r.disbursedTotal, true)}
+                    </td>
+                    <td
+                      className={`px-3 py-3 text-right font-mono-num font-semibold ${
+                        r.remainingTotal < 0
+                          ? 'text-rose-600 dark:text-rose-300'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {formatCurrencyTHB(r.remainingTotal, true)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                      {formatPercent(r.disbursementPct)}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap">
+                      <span
+                        className={`font-medium ${
+                          r.statusTone === 'rose'
+                            ? 'text-rose-600 dark:text-rose-300'
+                            : r.statusTone === 'emerald'
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : r.statusTone === 'amber'
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : r.statusTone === 'blue'
+                                  ? 'text-blue-700 dark:text-blue-300'
+                                  : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {r.statusLabel}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+
+                {centralCeiling > 0 && (
+                  <tr className="bg-slate-50/60 dark:bg-slate-950/40">
+                    <td className="px-3 py-2.5 font-medium text-slate-700 dark:text-slate-300">
+                      กรอบงบประมาณตั้งต้นส่วนกลาง (ไม่ระบุหน่วยงาน)
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-500 dark:text-slate-400">
+                      -
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-500 dark:text-slate-400">
+                      -
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-500 dark:text-slate-400">
+                      -
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num font-medium text-indigo-700 dark:text-indigo-300">
+                      {formatCurrencyTHB(centralCeiling, true)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-500 dark:text-slate-400">
+                      0.00
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                      {formatCurrencyTHB(centralCeiling, true)}
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono-num text-slate-500 dark:text-slate-400">
+                      -
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">วงเงินตั้งต้นรวม</td>
+                  </tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr className="border-t-2 border-slate-300 bg-slate-100/80 font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white">
+                  <td className="px-3 py-3">รวมทั้งหมด (ปีงบประมาณ พ.ศ. {fiscalYear})</td>
+                  <td className="px-3 py-3 text-right font-mono-num">
+                    {overallTotals.totalProjects}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono-num text-emerald-700 dark:text-emerald-300">
+                    {overallTotals.completedProjects}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono-num text-amber-700 dark:text-amber-300">
+                    {overallTotals.inProgressProjects + overallTotals.waitingProjects}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                    {formatCurrencyTHB(overallTotals.totalAllocatedWithCentral, true)}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono-num text-rose-600 dark:text-rose-300">
+                    {formatCurrencyTHB(overallTotals.totalDisbursed, true)}
+                  </td>
+                  <td
+                    className={`px-3 py-3 text-right font-mono-num ${
+                      overallTotals.totalRemaining < 0
+                        ? 'text-rose-600 dark:text-rose-300'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {formatCurrencyTHB(overallTotals.totalRemaining, true)}
+                  </td>
+                  <td className="px-3 py-3 text-right font-mono-num">
+                    {formatPercent(overallTotals.overallPct)}
+                  </td>
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    {overallTotals.totalRemaining < 0
+                      ? 'เกินกรอบงบประมาณ'
+                      : overallTotals.overallPct >= 80
+                        ? 'บรรลุเป้าหมายเบิกจ่าย'
+                        : 'อยู่ระหว่างติดตามผล'}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ) : detailTab === 'sections' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                  <th className="px-3 py-3">หมวดงบ</th>
+                  <th className="px-3 py-3">ผลผลิต / แผนงาน</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">จำนวนโครงการ</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">ดำเนินการเรียบร้อย</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">งบประมาณตามแผน (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">เบิกจ่าย / แล้วเสร็จ (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">ร้อยละเบิกจ่าย</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {sectionOutputBreakdown.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-3 py-8 text-center text-slate-500 dark:text-slate-400">
+                      ยังไม่มีข้อมูลหมวดงบและผลผลิตในปีงบประมาณที่เลือก
+                    </td>
+                  </tr>
+                ) : (
+                  sectionOutputBreakdown.map((row) => (
+                    <tr
+                      key={row.key}
+                      className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-3 py-3 font-semibold text-slate-900 dark:text-white">
+                        {row.section}
+                      </td>
+                      <td className="px-3 py-3 text-slate-800 dark:text-slate-200">
+                        {row.output}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                        {row.count}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-teal-700 dark:text-teal-300">
+                        {row.completedCount}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                        {formatCurrencyTHB(row.planned, true)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
+                        {formatCurrencyTHB(row.disbursed, true)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-900 dark:text-white">
+                        {formatPercent(row.execPct)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : detailTab === 'approval' ? (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                  <th className="px-3 py-3">สถานะขออนุมัติโครงการ</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">จำนวนโครงการ</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">ดำเนินการเรียบร้อย</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">งบประมาณตามแผน (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">เบิกจ่าย / แล้วเสร็จ (฿)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {approvalBreakdown.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-8 text-center text-slate-500 dark:text-slate-400">
+                      ยังไม่มีข้อมูลสถานะขออนุมัติโครงการในปีงบประมาณที่เลือก
+                    </td>
+                  </tr>
+                ) : (
+                  approvalBreakdown.map((row) => (
+                    <tr
+                      key={row.stage}
+                      className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="px-3 py-3 font-semibold text-slate-900 dark:text-white">
+                        {row.stage}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                        {row.count}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-teal-700 dark:text-teal-300">
+                        {row.completedCount}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                        {formatCurrencyTHB(row.planned, true)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
+                        {formatCurrencyTHB(row.disbursed, true)}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                  <th className="px-3 py-3">หมวดหมู่ / แผนงาน</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">จำนวนรายการ</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">แผนจัดสรร (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">เบิกจ่ายจริง (฿)</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">สัดส่วนการเบิกจ่าย</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {categoryBreakdown.map((cat) => (
+                  <tr
+                    key={cat.name}
+                    className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                  >
+                    <td className="px-3 py-3 font-medium text-slate-900 dark:text-white">
+                      <span className="inline-flex items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                          style={{ backgroundColor: cat.color }}
+                        />
+                        {cat.name}
+                      </span>
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-slate-700 dark:text-slate-200">
+                      {cat.count}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num text-blue-700 dark:text-blue-300">
+                      {formatCurrencyTHB(cat.planned, true)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
+                      {formatCurrencyTHB(cat.disbursed, true)}
+                    </td>
+                    <td className="px-3 py-3 text-right font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                      {formatPercent(cat.sharePct)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Band 4: Executive Insights & High-Priority Projects Watchlist */}
+      <div className="grid grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-y-0 lg:divide-x dark:divide-slate-800">
+        {/* Left: Executive Findings */}
+        <div className="p-5 lg:col-span-5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            สรุปประเด็นสำคัญสำหรับผู้บริหาร
+          </h3>
+          {yearRecords.length === 0 && overallTotals.totalAllocatedWithCentral <= 0 ? (
+            <p className="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              ยังไม่มีข้อมูลแผนงานหรือรายการเบิกจ่ายในปีงบประมาณ พ.ศ. {fiscalYear} ระบบจะประมวลผลข้อสังเกตและตัวชี้วัดผู้บริหารให้อัตโนมัติทันทีเมื่อมีการบันทึกข้อมูลหรืออ่านข้อมูลจาก Google Sheets
+            </p>
+          ) : (
+            <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+              <li className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span>
+                  ภาพรวมปี พ.ศ. {fiscalYear} มีวงเงินรวมทั้งสิ้น{' '}
+                  <strong className="font-mono-num text-slate-900 dark:text-white">
+                    ฿{formatCurrencyTHB(overallTotals.totalAllocatedWithCentral, true)}
+                  </strong>{' '}
+                  เบิกจ่ายจริงแล้ว{' '}
+                  <strong className="font-mono-num text-rose-600 dark:text-rose-300">
+                    ฿{formatCurrencyTHB(overallTotals.totalDisbursed, true)}
+                  </strong>{' '}
+                  ({formatPercent(overallTotals.overallPct)})
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <CheckCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                <span>
+                  โครงการ/รายการที่ดำเนินการเรียบร้อยแล้วหรือเบิกจ่ายแล้วมีจำนวน{' '}
+                  <strong className="font-mono-num">
+                    {overallTotals.completedProjects} รายการ
+                  </strong>{' '}
+                  และมีรายการที่อยู่ระหว่างดำเนินการ/รอดำเนินการ{' '}
+                  <strong className="font-mono-num">
+                    {overallTotals.inProgressProjects + overallTotals.waitingProjects} รายการ
+                  </strong>
+                </span>
+              </li>
+              {overBudgetUnits.length > 0 ? (
+                <li className="flex items-start gap-2 text-rose-700 dark:text-rose-300">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    แจ้งเตือน: พบ {overBudgetUnits.length} หน่วยงานที่มียอดเบิกจ่ายเกินวงเงินจัดสรร (
+                    {overBudgetUnits.map((u) => u.unitName).join(', ')})
+                  </span>
+                </li>
+              ) : (
+                <li className="flex items-start gap-2 text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>ทุกหน่วยงานยังคงควบคุมการเบิกจ่ายอยู่ภายในกรอบงบประมาณที่ได้รับจัดสรร</span>
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
+
+        {/* Right: Top Pending / In-Progress Items */}
+        <div className="p-5 lg:col-span-7">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            รายการมูลค่าสูงที่อยู่ระหว่างดำเนินการ / รอติดตาม (Top 5)
+          </h3>
+
+          {priorityProjects.length === 0 ? (
+            <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300">
+              ไม่มีรายการค้างดำเนินการหรือรอดำเนินการในช่วงเวลาที่เลือก
+            </p>
+          ) : (
+            <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
+              {priorityProjects.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-semibold text-slate-900 dark:text-white">
+                      {item.itemNo ? `${item.itemNo} ` : ''}
+                      {item.title}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                      {item.unitName} ·{' '}
+                      {item.targetQuarter
+                        ? `ไตรมาส ${item.targetQuarter}`
+                        : formatThaiDate(item.actionDate)}
+                      {item.approvalStatus ? ` · ${item.approvalStatus}` : ''}
+                      {item.venue ? ` · ${item.venue}` : ''} ·{' '}
+                      <span
+                        className={
+                          item.status === 'อยู่ระหว่างดำเนินการ'
+                            ? 'font-medium text-amber-700 dark:text-amber-300'
+                            : 'font-medium text-blue-700 dark:text-blue-300'
+                        }
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right font-mono-num font-bold text-slate-900 dark:text-white shrink-0">
+                    ฿{formatCurrencyTHB(item.amount, true)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+};

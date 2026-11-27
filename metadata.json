@@ -1,0 +1,8 @@
+{
+  "name": "ระบบติดตามแผนปฏิบัติงานและงบประมาณ พ.ศ. 2570",
+  "description": "เว็บแอปพลิเคชันสำหรับติดตามแผนการปฏิบัติงาน กรอบงบประมาณรายจ่าย และการเบิกจ่ายประจำปีงบประมาณ พ.ศ. 2570 พร้อมเชื่อมต่อบันทึกและอ่านข้อมูลจาก Google Sheets จริง",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
