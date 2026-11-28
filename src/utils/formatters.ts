@@ -1,4 +1,4 @@
-import { BudgetCeiling, BudgetRecord } from '../types/budget';
+import { BudgetCeiling, BudgetRecord, resolveTrackingDetails } from '../types/budget';
 
 const THAI_MONTHS_SHORT = [
   'ม.ค.',
@@ -147,32 +147,43 @@ export function exportRecordsToCSV(
     'กลุ่มเป้าหมาย',
     'ผลการดำเนินงาน',
     'สถานะการดำเนินงาน',
+    'ขั้นตอนติดตาม (7 ระยะ)',
+    'ความก้าวหน้า (%)',
+    'ระดับความเร่งด่วน/ความเสี่ยง',
+    'ข้อสั่งการผู้บริหาร',
     'เอกสารหลักฐาน',
   ];
 
-  const rows = records.map((r) => [
-    r.itemNo || r.planCode,
-    r.fiscalYear,
-    r.budgetSection || 'งบดำเนินงาน',
-    r.outputName || '',
-    r.unitName,
-    r.parentTitle || '',
-    r.title,
-    r.category,
-    r.recordType,
-    r.plannedAmount.toFixed(2),
-    r.disbursedAmount.toFixed(2),
-    r.venue || '',
-    r.isCompleted ? 'TRUE' : 'FALSE',
-    r.approvalStatus || '',
-    r.sentFromPlanDate || '',
-    r.targetQuarter || '',
-    r.scheduleText || formatThaiDate(r.actionDate),
-    r.targetGroup || '',
-    r.outcomeSummary || r.note || '',
-    r.status,
-    r.documentRef,
-  ]);
+  const rows = records.map((r) => {
+    const tracking = resolveTrackingDetails(r);
+    return [
+      r.itemNo || r.planCode,
+      r.fiscalYear,
+      r.budgetSection || 'งบดำเนินงาน',
+      r.outputName || '',
+      r.unitName,
+      r.parentTitle || '',
+      r.title,
+      r.category,
+      r.recordType,
+      r.plannedAmount.toFixed(2),
+      r.disbursedAmount.toFixed(2),
+      r.venue || '',
+      r.isCompleted ? 'TRUE' : 'FALSE',
+      r.approvalStatus || '',
+      r.sentFromPlanDate || '',
+      r.targetQuarter || '',
+      r.scheduleText || formatThaiDate(r.actionDate),
+      r.targetGroup || '',
+      r.outcomeSummary || r.note || '',
+      r.status,
+      tracking.stage,
+      `${tracking.progressPct}%`,
+      tracking.riskLevel,
+      r.executiveNote || '',
+      r.documentRef,
+    ];
+  });
 
   const ceilingSection =
     ceilings.length > 0

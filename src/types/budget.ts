@@ -194,6 +194,141 @@ export function resolveUnitByLabel(
   return units[0];
 }
 
+export type ProjectTrackingStage =
+  | 'ยังไม่เริ่ม / รอจัดทำโครงการ'
+  | 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)'
+  | 'ส่งคืนแก้ไข / ปรับปรุงโครงการ'
+  | 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ'
+  | 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล'
+  | 'ดำเนินการและเบิกจ่ายเสร็จสิ้น'
+  | 'ชะลอ / ยกเลิก';
+
+export const PROJECT_TRACKING_STAGES: Array<{
+  stage: ProjectTrackingStage;
+  shortLabel: string;
+  defaultPct: number;
+  tone: 'slate' | 'blue' | 'amber' | 'indigo' | 'cyan' | 'teal' | 'rose';
+}> = [
+  {
+    stage: 'ยังไม่เริ่ม / รอจัดทำโครงการ',
+    shortLabel: 'รอจัดทำโครงการ',
+    defaultPct: 10,
+    tone: 'slate',
+  },
+  {
+    stage: 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)',
+    shortLabel: 'เสนอ กง.ปสผ.',
+    defaultPct: 25,
+    tone: 'blue',
+  },
+  {
+    stage: 'ส่งคืนแก้ไข / ปรับปรุงโครงการ',
+    shortLabel: 'กลุ่มงานรับคืน/แก้ไข',
+    defaultPct: 35,
+    tone: 'amber',
+  },
+  {
+    stage: 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ',
+    shortLabel: 'อนุมัติแล้ว',
+    defaultPct: 55,
+    tone: 'indigo',
+  },
+  {
+    stage: 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล',
+    shortLabel: 'กำลังจัด/สรุปผล',
+    defaultPct: 80,
+    tone: 'cyan',
+  },
+  {
+    stage: 'ดำเนินการและเบิกจ่ายเสร็จสิ้น',
+    shortLabel: 'เสร็จสิ้นสมบูรณ์',
+    defaultPct: 100,
+    tone: 'teal',
+  },
+  {
+    stage: 'ชะลอ / ยกเลิก',
+    shortLabel: 'ชะลอ/ยกเลิก',
+    defaultPct: 0,
+    tone: 'rose',
+  },
+];
+
+export type ProjectRiskLevel = 'ปกติ' | 'เฝ้าระวัง' | 'เร่งด่วน/ล่าช้า';
+
+export const PROJECT_RISK_LEVELS: ProjectRiskLevel[] = [
+  'ปกติ',
+  'เฝ้าระวัง',
+  'เร่งด่วน/ล่าช้า',
+];
+
+export function resolveTrackingDetails(
+  r: Pick<
+    BudgetRecord,
+    | 'trackingStage'
+    | 'progressPct'
+    | 'riskLevel'
+    | 'status'
+    | 'isCompleted'
+    | 'approvalStatus'
+    | 'sentFromPlanDate'
+    | 'outcomeSummary'
+  >
+): {
+  stage: ProjectTrackingStage;
+  progressPct: number;
+  riskLevel: ProjectRiskLevel;
+} {
+  const approval = (r.approvalStatus || '').trim();
+  const isDone = Boolean(
+    r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
+  );
+
+  let stage: ProjectTrackingStage;
+  if (r.trackingStage && PROJECT_TRACKING_STAGES.some((s) => s.stage === r.trackingStage)) {
+    stage = r.trackingStage;
+  } else if (r.status === 'ชะลอ/ยกเลิก') {
+    stage = 'ชะลอ / ยกเลิก';
+  } else if (isDone) {
+    stage = 'ดำเนินการและเบิกจ่ายเสร็จสิ้น';
+  } else if (approval.includes('รับคืน') || approval.includes('แก้ไข')) {
+    stage = 'ส่งคืนแก้ไข / ปรับปรุงโครงการ';
+  } else if (approval.includes('อนุมัติโครงการแล้ว') || approval.includes('ศพช.')) {
+    stage = 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ';
+  } else if (
+    r.status === 'อยู่ระหว่างดำเนินการ' &&
+    (r.outcomeSummary || '').trim().length > 0
+  ) {
+    stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
+  } else if (approval.includes('ปสผ') || approval.includes('เสนอ') || Boolean(r.sentFromPlanDate)) {
+    stage = 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)';
+  } else if (r.status === 'อยู่ระหว่างดำเนินการ') {
+    stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
+  } else {
+    stage = 'ยังไม่เริ่ม / รอจัดทำโครงการ';
+  }
+
+  let progressPct =
+    typeof r.progressPct === 'number' && Number.isFinite(r.progressPct)
+      ? Math.min(100, Math.max(0, Math.round(r.progressPct)))
+      : PROJECT_TRACKING_STAGES.find((s) => s.stage === stage)?.defaultPct ?? 0;
+  if (isDone && !r.trackingStage) {
+    progressPct = 100;
+  }
+
+  let riskLevel: ProjectRiskLevel;
+  if (r.riskLevel && PROJECT_RISK_LEVELS.includes(r.riskLevel)) {
+    riskLevel = r.riskLevel;
+  } else if (stage === 'ส่งคืนแก้ไข / ปรับปรุงโครงการ') {
+    riskLevel = 'เฝ้าระวัง';
+  } else if (stage === 'ชะลอ / ยกเลิก') {
+    riskLevel = 'เร่งด่วน/ล่าช้า';
+  } else {
+    riskLevel = 'ปกติ';
+  }
+
+  return { stage, progressPct, riskLevel };
+}
+
 export interface BudgetCeiling {
   id: string;
   fiscalYear: FiscalYear;
@@ -234,14 +369,25 @@ export interface BudgetRecord {
   scheduleText?: string; // กำหนดดำเนินการ วัน/เดือน/ปี
   targetGroup?: string; // กลุ่มเป้าหมาย
   outcomeSummary?: string; // ผลการดำเนินงาน
+  // Detailed Executive Tracking Fields
+  trackingStage?: ProjectTrackingStage;
+  progressPct?: number; // 0 - 100
+  riskLevel?: ProjectRiskLevel;
+  executiveNote?: string; // ข้อสั่งการ / ปัญหาอุปสรรคสำหรับผู้บริหาร
 }
 
 export interface SheetConnectionInfo {
   spreadsheetId: string;
+  gid?: string;
+  tabName?: string;
   spreadsheetTitle: string;
   spreadsheetUrl: string;
   sheetNames: string[];
+  appsScriptUrl?: string;
+  autoSyncEnabled: boolean;
+  pollIntervalSec: number;
   lastSyncedAt: string | null;
+  lastRemoteHash?: string;
 }
 
 export interface ConfirmDialogState {

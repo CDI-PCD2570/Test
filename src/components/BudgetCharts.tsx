@@ -163,7 +163,7 @@ export const BudgetCharts: React.FC<BudgetChartsProps> = ({
     : null;
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:col-span-8 lg:grid-cols-2">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {/* Middle Column: Bar Chart (งบประมาณรวม vs เบิกจ่ายจริง) */}
       <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-4">

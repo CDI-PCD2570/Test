@@ -6,29 +6,23 @@ import {
   EXPENSE_CATEGORIES,
   ExpenseCategory,
   FiscalYear,
+  PROJECT_RISK_LEVELS,
+  PROJECT_TRACKING_STAGES,
+  ProjectRiskLevel,
+  ProjectTrackingStage,
   RecordStatus,
   RecordType,
+  resolveTrackingDetails,
   SheetConnectionInfo,
 } from '../types/budget';
-
-const SHEETS_BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
+import { parseCsvMatrix } from '../utils/csvImporter';
+import { buildRecordsFromSource } from '../utils/universalImporter';
 
 export const TAB_CEILINGS = 'กรอบงบประมาณ';
 export const TAB_RECORDS = 'แผนงานและเบิกจ่าย';
 export const TAB_UNITS = 'หน่วยงาน';
 
-const CEILING_HEADERS = [
-  'ID',
-  'ปีงบประมาณ',
-  'รหัสหน่วยงาน',
-  'ชื่อหน่วยงาน',
-  'หมวดรายจ่าย',
-  'วงเงินกรอบงบประมาณ',
-  'หมายเหตุ',
-  'อัปเดตล่าสุด',
-];
-
-const RECORD_HEADERS = [
+export const RECORD_HEADERS = [
   'ID',
   'ปีงบประมาณ',
   'รหัสหน่วยงาน',
@@ -56,9 +50,24 @@ const RECORD_HEADERS = [
   'กำหนดดำเนินการ วัน/เดือน/ปี',
   'กลุ่มเป้าหมาย',
   'ผลการดำเนินงาน',
+  'ขั้นตอนติดตาม',
+  'ความก้าวหน้า (%)',
+  'ระดับความเร่งด่วน/ความเสี่ยง',
+  'ข้อสั่งการผู้บริหาร',
 ];
 
-const UNIT_HEADERS = ['ID', 'รหัสหน่วยงาน', 'ชื่อหน่วยงาน', 'สังกัด/กลุ่มงาน'];
+export const CEILING_HEADERS = [
+  'ID',
+  'ปีงบประมาณ',
+  'รหัสหน่วยงาน',
+  'ชื่อหน่วยงาน',
+  'หมวดรายจ่าย',
+  'วงเงินกรอบงบประมาณ',
+  'หมายเหตุ',
+  'อัปเดตล่าสุด',
+];
+
+export const UNIT_HEADERS = ['ID', 'รหัสหน่วยงาน', 'ชื่อหน่วยงาน', 'สังกัด/กลุ่มงาน'];
 
 export class SheetsApiError extends Error {
   status: number;
@@ -68,258 +77,40 @@ export class SheetsApiError extends Error {
   }
 }
 
-async function sheetsFetch<T>(
-  url: string,
-  accessToken: string,
-  init?: RequestInit
-): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-  });
-
-  if (!res.ok) {
-    let errMessage = `Google Sheets API error (${res.status})`;
-    try {
-      const errBody = await res.json();
-      if (errBody?.error?.message) {
-        errMessage = errBody.error.message;
-      }
-    } catch {
-      // ignore json parse failure
-    }
-    throw new SheetsApiError(errMessage, res.status);
-  }
-
-  return res.json() as Promise<T>;
+export function extractSpreadsheetId(input: string): string | null {
+  const ref = extractSheetReference(input);
+  return ref ? ref.spreadsheetId : null;
 }
 
-export function extractSpreadsheetId(input: string): string | null {
-  const trimmed = input.trim();
+export function extractSheetReference(
+  input: string
+): { spreadsheetId: string; gid?: string } | null {
+  const trimmed = (input || '').trim();
   if (!trimmed) return null;
+
   const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  const gidMatch = trimmed.match(/[?&#]gid=(\d+)/);
   if (urlMatch && urlMatch[1]) {
-    return urlMatch[1];
+    return {
+      spreadsheetId: urlMatch[1],
+      gid: gidMatch?.[1],
+    };
   }
+
   if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) {
-    return trimmed;
+    return { spreadsheetId: trimmed };
   }
+
   return null;
 }
 
-interface SpreadsheetMetadataResponse {
-  spreadsheetId: string;
-  spreadsheetUrl: string;
-  properties: {
-    title: string;
-  };
-  sheets: Array<{
-    properties: {
-      sheetId: number;
-      title: string;
-    };
-  }>;
-}
-
-export async function inspectSpreadsheet(
-  accessToken: string,
-  spreadsheetId: string
-): Promise<SheetConnectionInfo> {
-  const data = await sheetsFetch<SpreadsheetMetadataResponse>(
-    `${SHEETS_BASE_URL}/${encodeURIComponent(
-      spreadsheetId
-    )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
-    accessToken
-  );
-
-  return {
-    spreadsheetId: data.spreadsheetId,
-    spreadsheetTitle: data.properties?.title || 'สเปรดชีตงบประมาณ',
-    spreadsheetUrl:
-      data.spreadsheetUrl ||
-      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
-    sheetNames: (data.sheets || []).map((s) => s.properties.title),
-    lastSyncedAt: null,
-  };
-}
-
-export async function createBudgetSpreadsheet(
-  accessToken: string,
-  title = 'ระบบติดตามแผนการปฏิบัติงานและงบประมาณ พ.ศ. 2570'
-): Promise<SheetConnectionInfo> {
-  const created = await sheetsFetch<SpreadsheetMetadataResponse>(
-    SHEETS_BASE_URL,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        properties: {
-          title,
-          locale: 'th_TH',
-        },
-        sheets: [
-          {
-            properties: {
-              title: TAB_RECORDS,
-              gridProperties: { frozenRowCount: 1 },
-            },
-          },
-          {
-            properties: {
-              title: TAB_CEILINGS,
-              gridProperties: { frozenRowCount: 1 },
-            },
-          },
-          {
-            properties: {
-              title: TAB_UNITS,
-              gridProperties: { frozenRowCount: 1 },
-            },
-          },
-        ],
-      }),
-    }
-  );
-
-  const info: SheetConnectionInfo = {
-    spreadsheetId: created.spreadsheetId,
-    spreadsheetTitle: created.properties?.title || title,
-    spreadsheetUrl:
-      created.spreadsheetUrl ||
-      `https://docs.google.com/spreadsheets/d/${created.spreadsheetId}/edit`,
-    sheetNames: [TAB_RECORDS, TAB_CEILINGS, TAB_UNITS],
-    lastSyncedAt: new Date().toISOString(),
-  };
-
-  await sheetsFetch(
-    `${SHEETS_BASE_URL}/${encodeURIComponent(info.spreadsheetId)}/values:batchUpdate`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        valueInputOption: 'USER_ENTERED',
-        data: [
-          {
-            range: `'${TAB_RECORDS}'!A1:AA1`,
-            values: [RECORD_HEADERS],
-          },
-          {
-            range: `'${TAB_CEILINGS}'!A1:H1`,
-            values: [CEILING_HEADERS],
-          },
-          {
-            range: `'${TAB_UNITS}'!A1:D${DEFAULT_UNITS.length + 1}`,
-            values: [
-              UNIT_HEADERS,
-              ...DEFAULT_UNITS.map((u) => [u.id, u.code, u.name, u.division]),
-            ],
-          },
-        ],
-      }),
-    }
-  );
-
-  const headerBg = { red: 0.145, green: 0.388, blue: 0.922 }; // #2563EB
-  const headerText = { red: 1, green: 1, blue: 1 };
-  const formatRequests = (created.sheets || []).map((s) => ({
-    repeatCell: {
-      range: {
-        sheetId: s.properties.sheetId,
-        startRowIndex: 0,
-        endRowIndex: 1,
-      },
-      cell: {
-        userEnteredFormat: {
-          backgroundColor: headerBg,
-          textFormat: {
-            foregroundColor: headerText,
-            bold: true,
-          },
-        },
-      },
-      fields: 'userEnteredFormat(backgroundColor,textFormat)',
-    },
-  }));
-
-  if (formatRequests.length > 0) {
-    await sheetsFetch(
-      `${SHEETS_BASE_URL}/${encodeURIComponent(info.spreadsheetId)}:batchUpdate`,
-      accessToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({ requests: formatRequests }),
-      }
-    );
+export function computeContentHash(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
-
-  return info;
-}
-
-export async function ensureRequiredTabs(
-  accessToken: string,
-  spreadsheetId: string
-): Promise<SheetConnectionInfo> {
-  const info = await inspectSpreadsheet(accessToken, spreadsheetId);
-  const existing = new Set(info.sheetNames);
-  const required = [TAB_RECORDS, TAB_CEILINGS, TAB_UNITS];
-  const missing = required.filter((name) => !existing.has(name));
-
-  if (missing.length > 0) {
-    await sheetsFetch(
-      `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-      accessToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          requests: missing.map((title) => ({
-            addSheet: {
-              properties: {
-                title,
-                gridProperties: { frozenRowCount: 1 },
-              },
-            },
-          })),
-        }),
-      }
-    );
-
-    const headerUpdates: { range: string; values: string[][] }[] = [];
-    if (missing.includes(TAB_RECORDS)) {
-      headerUpdates.push({ range: `'${TAB_RECORDS}'!A1:AA1`, values: [RECORD_HEADERS] });
-    }
-    if (missing.includes(TAB_CEILINGS)) {
-      headerUpdates.push({ range: `'${TAB_CEILINGS}'!A1:H1`, values: [CEILING_HEADERS] });
-    }
-    if (missing.includes(TAB_UNITS)) {
-      headerUpdates.push({
-        range: `'${TAB_UNITS}'!A1:D${DEFAULT_UNITS.length + 1}`,
-        values: [
-          UNIT_HEADERS,
-          ...DEFAULT_UNITS.map((u) => [u.id, u.code, u.name, u.division]),
-        ],
-      });
-    }
-
-    if (headerUpdates.length > 0) {
-      await sheetsFetch(
-        `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-        accessToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            valueInputOption: 'USER_ENTERED',
-            data: headerUpdates,
-          }),
-        }
-      );
-    }
-  }
-
-  return inspectSpreadsheet(accessToken, spreadsheetId);
+  return (hash >>> 0).toString(16);
 }
 
 function parseNumber(raw: unknown): number {
@@ -349,10 +140,10 @@ function normalizeCategory(raw: string): ExpenseCategory {
   return EXPENSE_CATEGORIES[0].name;
 }
 
-function normalizeFiscalYear(raw: string): FiscalYear {
+function normalizeFiscalYear(raw: string, fallback: FiscalYear): FiscalYear {
   const v = (raw || '').trim();
   if (v === '2568' || v === '2569' || v === '2570' || v === '2571') return v;
-  return '2570';
+  return fallback;
 }
 
 function normalizeRecordType(raw: string): RecordType {
@@ -380,186 +171,343 @@ function normalizeStatus(raw: string): RecordStatus {
   return 'อยู่ระหว่างดำเนินการ';
 }
 
-interface BatchGetResponse {
-  valueRanges?: Array<{
-    range: string;
-    values?: string[][];
-  }>;
+function normalizeTrackingStage(raw: string): ProjectTrackingStage | undefined {
+  const v = (raw || '').trim();
+  const found = PROJECT_TRACKING_STAGES.find((s) => s.stage === v || s.shortLabel === v);
+  return found?.stage;
 }
 
-export async function readAllBudgetData(
-  accessToken: string,
-  spreadsheetId: string
-): Promise<{
-  ceilings: BudgetCeiling[];
-  records: BudgetRecord[];
-  units: DepartmentUnit[];
-  info: SheetConnectionInfo;
-}> {
-  const info = await inspectSpreadsheet(accessToken, spreadsheetId);
-  const tabSet = new Set(info.sheetNames);
+function normalizeRiskLevel(raw: string): ProjectRiskLevel | undefined {
+  const v = (raw || '').trim();
+  if (PROJECT_RISK_LEVELS.includes(v as ProjectRiskLevel)) {
+    return v as ProjectRiskLevel;
+  }
+  if (v.includes('เร่ง') || v.includes('ล่าช้า') || v.includes('สูง')) return 'เร่งด่วน/ล่าช้า';
+  if (v.includes('เฝ้าระวัง') || v.includes('กลาง')) return 'เฝ้าระวัง';
+  if (v.includes('ปกติ')) return 'ปกติ';
+  return undefined;
+}
 
-  const ranges: string[] = [];
-  if (tabSet.has(TAB_CEILINGS)) ranges.push(`'${TAB_CEILINGS}'!A2:H`);
-  if (tabSet.has(TAB_RECORDS)) ranges.push(`'${TAB_RECORDS}'!A2:AA`);
-  if (tabSet.has(TAB_UNITS)) ranges.push(`'${TAB_UNITS}'!A2:D`);
+async function fetchPublicCsvTab(params: {
+  spreadsheetId: string;
+  gid?: string;
+  tabName?: string;
+}): Promise<{ csvText: string; matrix: string[][] }> {
+  const query = new URLSearchParams();
+  query.set('tqx', 'out:csv');
+  if (params.tabName && params.tabName.trim()) {
+    query.set('sheet', params.tabName.trim());
+  } else if (params.gid && params.gid.trim()) {
+    query.set('gid', params.gid.trim());
+  }
+  query.set('_t', String(Date.now()));
 
-  if (ranges.length === 0) {
-    return {
-      ceilings: [],
-      records: [],
-      units: DEFAULT_UNITS,
-      info: { ...info, lastSyncedAt: new Date().toISOString() },
-    };
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    params.spreadsheetId
+  )}/gviz/tq?${query.toString()}`;
+
+  const res = await fetch(url, {
+    method: 'GET',
+    mode: 'cors',
+    cache: 'no-store',
+  });
+
+  if (!res.ok) {
+    throw new SheetsApiError(
+      'ไม่สามารถเชื่อมต่อ Google Sheet ID นี้ได้ กรุณาตรวจสอบว่าเปิดแชร์เป็น "ทุกคนที่มีลิงก์สามารถดูได้"',
+      res.status
+    );
   }
 
-  const params = new URLSearchParams();
-  for (const r of ranges) {
-    params.append('ranges', r);
+  const csvText = await res.text();
+  const trimmed = csvText.trimStart();
+  if (
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html') ||
+    csvText.includes('accounts.google.com')
+  ) {
+    throw new SheetsApiError(
+      'Google Sheet นี้ยังไม่ได้เปิดสิทธิ์การเข้าถึงแบบสาธารณะ กรุณาตั้งค่าแชร์ไฟล์เป็น "ทุกคนที่มีลิงก์สามารถดูได้ (Anyone with the link - Viewer)"',
+      403
+    );
   }
-  params.set('valueRenderOption', 'UNFORMATTED_VALUE');
 
-  const res = await sheetsFetch<BatchGetResponse>(
-    `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params.toString()}`,
-    accessToken
+  const matrix = parseCsvMatrix(csvText).filter((row) =>
+    row.some((cell) => String(cell ?? '').trim() !== '')
   );
 
-  let ceilings: BudgetCeiling[] = [];
-  let records: BudgetRecord[] = [];
-  let units: DepartmentUnit[] = [];
+  return { csvText, matrix };
+}
 
-  for (const vr of res.valueRanges || []) {
-    const rows = vr.values || [];
-    if (vr.range.includes(TAB_CEILINGS)) {
-      ceilings = rows
-        .filter((row) => row && row.some((cell) => String(cell ?? '').trim() !== ''))
-        .map((row, idx) => ({
-          id: String(row[0] || `ceil-sheet-${idx + 1}`),
-          fiscalYear: normalizeFiscalYear(String(row[1] ?? '2570')),
-          unitId: String(row[2] || 'ALL'),
-          unitName: String(row[3] || 'งบประมาณรวม'),
-          category: String(row[4] || 'กรอบงบประมาณตั้งต้น'),
-          allocatedAmount: parseNumber(row[5]),
-          note: String(row[6] ?? ''),
-          updatedAt: String(row[7] ?? new Date().toISOString()),
-        }));
-    } else if (vr.range.includes(TAB_RECORDS)) {
-      records = rows
-        .filter((row) => row && row.some((cell) => String(cell ?? '').trim() !== ''))
-        .map((row, idx) => {
-          const completedVal = String(row[20] ?? '').trim().toUpperCase();
-          const parsedStatus = normalizeStatus(String(row[10] ?? ''));
-          const isCompleted =
-            completedVal === 'TRUE' ||
-            parsedStatus === 'ดำเนินการเรียบร้อยแล้ว' ||
-            parsedStatus === 'เบิกจ่ายแล้ว';
-          return {
-            id: String(row[0] || `rec-sheet-${idx + 1}`),
-            fiscalYear: normalizeFiscalYear(String(row[1] ?? '2570')),
-            unitId: String(row[2] || 'unit-01'),
-            unitName: String(row[3] || 'ไม่ระบุหน่วยงาน'),
-            planCode: String(row[4] || ''),
-            title: String(row[5] || 'รายการไม่มีชื่อ'),
-            category: normalizeCategory(String(row[6] ?? '')),
-            recordType: normalizeRecordType(String(row[7] ?? '')),
-            plannedAmount: parseNumber(row[8]),
-            disbursedAmount: parseNumber(row[9]),
-            status: parsedStatus,
-            actionDate: String(row[11] || new Date().toISOString().slice(0, 10)),
-            documentRef: String(row[12] ?? ''),
-            note: String(row[13] ?? ''),
-            updatedAt: String(row[14] ?? new Date().toISOString()),
-            budgetSection: String(row[15] ?? ''),
-            outputName: String(row[16] ?? ''),
-            itemNo: String(row[17] ?? ''),
-            parentTitle: String(row[18] ?? ''),
-            venue: String(row[19] ?? ''),
-            isCompleted,
-            approvalStatus: String(row[21] ?? ''),
-            sentFromPlanDate: String(row[22] ?? ''),
-            targetQuarter: String(row[23] ?? ''),
-            scheduleText: String(row[24] ?? ''),
-            targetGroup: String(row[25] ?? ''),
-            outcomeSummary: String(row[26] ?? ''),
-          };
-        });
-    } else if (vr.range.includes(TAB_UNITS)) {
-      units = rows
-        .filter((row) => row && row.some((cell) => String(cell ?? '').trim() !== ''))
-        .map((row, idx) => ({
-          id: String(row[0] || `unit-sheet-${idx + 1}`),
-          code: String(row[1] || String(idx + 1).padStart(2, '0')),
-          name: String(row[2] || 'หน่วยงาน'),
-          division: String(row[3] || ''),
-        }));
+function isAppRecordsMatrix(matrix: string[][]): boolean {
+  if (matrix.length === 0) return false;
+  const header = matrix[0].map((c) => (c || '').trim());
+  return (
+    header[0] === 'ID' &&
+    header.includes('รายละเอียดแผนงาน/รายการ') &&
+    header.includes('งบจัดสรร/แผนงบ')
+  );
+}
+
+function isAppCeilingsMatrix(matrix: string[][]): boolean {
+  if (matrix.length === 0) return false;
+  const header = matrix[0].map((c) => (c || '').trim());
+  return header.includes('วงเงินกรอบงบประมาณ') && header.includes('ปีงบประมาณ');
+}
+
+function isAppUnitsMatrix(matrix: string[][]): boolean {
+  if (matrix.length === 0) return false;
+  const header = matrix[0].map((c) => (c || '').trim());
+  return header.includes('รหัสหน่วยงาน') && header.includes('ชื่อหน่วยงาน');
+}
+
+function parseAppRecordsRows(matrix: string[][], fallbackYear: FiscalYear): BudgetRecord[] {
+  return matrix.slice(1).map((row, idx) => {
+    const completedVal = String(row[20] ?? '').trim().toUpperCase();
+    const parsedStatus = normalizeStatus(String(row[10] ?? ''));
+    const isCompleted =
+      completedVal === 'TRUE' ||
+      parsedStatus === 'ดำเนินการเรียบร้อยแล้ว' ||
+      parsedStatus === 'เบิกจ่ายแล้ว';
+
+    const rawProgress = String(row[28] ?? '').trim();
+    const parsedPct = rawProgress ? parseNumber(rawProgress) : undefined;
+
+    const base: BudgetRecord = {
+      id: String(row[0] || `rec-sheet-${idx + 1}`),
+      fiscalYear: normalizeFiscalYear(String(row[1] ?? ''), fallbackYear),
+      unitId: String(row[2] || 'unit-01'),
+      unitName: String(row[3] || 'ไม่ระบุหน่วยงาน'),
+      planCode: String(row[4] || ''),
+      title: String(row[5] || 'รายการไม่มีชื่อ'),
+      category: normalizeCategory(String(row[6] ?? '')),
+      recordType: normalizeRecordType(String(row[7] ?? '')),
+      plannedAmount: parseNumber(row[8]),
+      disbursedAmount: parseNumber(row[9]),
+      status: parsedStatus,
+      actionDate: String(row[11] || new Date().toISOString().slice(0, 10)),
+      documentRef: String(row[12] ?? ''),
+      note: String(row[13] ?? ''),
+      updatedAt: String(row[14] ?? new Date().toISOString()),
+      budgetSection: String(row[15] ?? ''),
+      outputName: String(row[16] ?? ''),
+      itemNo: String(row[17] ?? ''),
+      parentTitle: String(row[18] ?? ''),
+      venue: String(row[19] ?? ''),
+      isCompleted,
+      approvalStatus: String(row[21] ?? ''),
+      sentFromPlanDate: String(row[22] ?? ''),
+      targetQuarter: String(row[23] ?? ''),
+      scheduleText: String(row[24] ?? ''),
+      targetGroup: String(row[25] ?? ''),
+      outcomeSummary: String(row[26] ?? ''),
+      trackingStage: normalizeTrackingStage(String(row[27] ?? '')),
+      progressPct: typeof parsedPct === 'number' && Number.isFinite(parsedPct) ? parsedPct : undefined,
+      riskLevel: normalizeRiskLevel(String(row[29] ?? '')),
+      executiveNote: String(row[30] ?? ''),
+    };
+
+    const resolved = resolveTrackingDetails(base);
+    return {
+      ...base,
+      trackingStage: base.trackingStage ?? resolved.stage,
+      progressPct: base.progressPct ?? resolved.progressPct,
+      riskLevel: base.riskLevel ?? resolved.riskLevel,
+    };
+  });
+}
+
+function parseAppCeilingsRows(matrix: string[][], fallbackYear: FiscalYear): BudgetCeiling[] {
+  return matrix.slice(1).map((row, idx) => ({
+    id: String(row[0] || `ceil-sheet-${idx + 1}`),
+    fiscalYear: normalizeFiscalYear(String(row[1] ?? ''), fallbackYear),
+    unitId: String(row[2] || 'ALL'),
+    unitName: String(row[3] || 'งบประมาณรวม'),
+    category: String(row[4] || 'กรอบงบประมาณตั้งต้น'),
+    allocatedAmount: parseNumber(row[5]),
+    note: String(row[6] ?? ''),
+    updatedAt: String(row[7] ?? new Date().toISOString()),
+  }));
+}
+
+function parseAppUnitsRows(matrix: string[][]): DepartmentUnit[] {
+  return matrix.slice(1).map((row, idx) => ({
+    id: String(row[0] || `unit-sheet-${idx + 1}`),
+    code: String(row[1] || String(idx + 1).padStart(2, '0')),
+    name: String(row[2] || 'หน่วยงาน'),
+    division: String(row[3] || ''),
+  }));
+}
+
+export async function readPublicSheetById(params: {
+  spreadsheetId: string;
+  gid?: string;
+  tabName?: string;
+  fiscalYear: FiscalYear;
+  units: DepartmentUnit[];
+  existingConnection?: SheetConnectionInfo | null;
+}): Promise<{
+  records: BudgetRecord[];
+  ceilings: BudgetCeiling[];
+  units: DepartmentUnit[];
+  info: SheetConnectionInfo;
+  remoteHash: string;
+}> {
+  const { spreadsheetId, gid, tabName, fiscalYear, units, existingConnection } = params;
+
+  const primary = await fetchPublicCsvTab({ spreadsheetId, gid, tabName });
+  let records: BudgetRecord[] = [];
+  let ceilings: BudgetCeiling[] = [];
+  let parsedUnits: DepartmentUnit[] = units.length > 0 ? units : DEFAULT_UNITS;
+  let hashBasis = primary.csvText;
+  const detectedTabs: string[] = [];
+
+  if (isAppRecordsMatrix(primary.matrix)) {
+    records = parseAppRecordsRows(primary.matrix, fiscalYear);
+    detectedTabs.push(tabName || TAB_RECORDS);
+
+    // Probe companion tabs (กรอบงบประมาณ, หน่วยงาน) only when reading app-schema sheets
+    try {
+      const ceilTab = await fetchPublicCsvTab({ spreadsheetId, tabName: TAB_CEILINGS });
+      if (isAppCeilingsMatrix(ceilTab.matrix)) {
+        ceilings = parseAppCeilingsRows(ceilTab.matrix, fiscalYear);
+        hashBasis += `\n--CEIL--\n${ceilTab.csvText}`;
+        detectedTabs.push(TAB_CEILINGS);
+      }
+    } catch {
+      // Optional tab
     }
+
+    try {
+      const unitTab = await fetchPublicCsvTab({ spreadsheetId, tabName: TAB_UNITS });
+      if (isAppUnitsMatrix(unitTab.matrix)) {
+        const uRows = parseAppUnitsRows(unitTab.matrix);
+        if (uRows.length > 0) parsedUnits = uRows;
+        hashBasis += `\n--UNIT--\n${unitTab.csvText}`;
+        detectedTabs.push(TAB_UNITS);
+      }
+    } catch {
+      // Optional tab
+    }
+  } else if (isAppCeilingsMatrix(primary.matrix)) {
+    ceilings = parseAppCeilingsRows(primary.matrix, fiscalYear);
+    detectedTabs.push(tabName || TAB_CEILINGS);
+  } else {
+    // Any external or CDD operational Google Sheet (e.g., สถานะโครงการ 69, custom operational table)
+    const built = buildRecordsFromSource(
+      {
+        id: 'gsheet-public',
+        label: tabName || 'Google Sheet',
+        matrix: primary.matrix,
+      },
+      {
+        fiscalYear,
+        units: parsedUnits,
+        mode: 'auto',
+      }
+    );
+    records = built.records.map((r) => {
+      const resolved = resolveTrackingDetails(r);
+      return {
+        ...r,
+        trackingStage: r.trackingStage ?? resolved.stage,
+        progressPct: r.progressPct ?? resolved.progressPct,
+        riskLevel: r.riskLevel ?? resolved.riskLevel,
+      };
+    });
+    ceilings = built.ceilings;
+    if (tabName) detectedTabs.push(tabName);
   }
 
+  const remoteHash = computeContentHash(hashBasis);
+  const shortId = `${spreadsheetId.slice(0, 8)}...${spreadsheetId.slice(-4)}`;
+  const sheetUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit${
+    gid ? `#gid=${gid}` : ''
+  }`;
+
+  const info: SheetConnectionInfo = {
+    spreadsheetId,
+    gid: gid || existingConnection?.gid,
+    tabName: tabName || existingConnection?.tabName,
+    spreadsheetTitle:
+      existingConnection?.spreadsheetId === spreadsheetId &&
+      existingConnection?.spreadsheetTitle &&
+      !existingConnection.spreadsheetTitle.startsWith('Google Sheet (')
+        ? existingConnection.spreadsheetTitle
+        : `Google Sheet (${shortId})`,
+    spreadsheetUrl: sheetUrl,
+    sheetNames: detectedTabs.length > 0 ? detectedTabs : [tabName || 'Sheet1'],
+    appsScriptUrl: existingConnection?.appsScriptUrl,
+    autoSyncEnabled: existingConnection?.autoSyncEnabled ?? true,
+    pollIntervalSec: existingConnection?.pollIntervalSec ?? 15,
+    lastSyncedAt: new Date().toISOString(),
+    lastRemoteHash: remoteHash,
+  };
+
   return {
-    ceilings,
     records,
-    units: units.length > 0 ? units : DEFAULT_UNITS,
-    info: { ...info, lastSyncedAt: new Date().toISOString() },
+    ceilings,
+    units: parsedUnits,
+    info,
+    remoteHash,
   };
 }
 
-export async function writeAllBudgetData(
-  accessToken: string,
-  spreadsheetId: string,
+export async function pushViaAppsScript(
+  appsScriptUrl: string,
   payload: {
+    spreadsheetId: string;
     ceilings: BudgetCeiling[];
     records: BudgetRecord[];
     units: DepartmentUnit[];
   }
-): Promise<SheetConnectionInfo> {
-  const info = await ensureRequiredTabs(accessToken, spreadsheetId);
-
-  await sheetsFetch(
-    `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}/values:batchClear`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        ranges: [
-          `'${TAB_RECORDS}'!A1:AA`,
-          `'${TAB_CEILINGS}'!A1:H`,
-          `'${TAB_UNITS}'!A1:D`,
-        ],
-      }),
-    }
-  );
+): Promise<{ title?: string; updatedAt: string }> {
+  const url = (appsScriptUrl || '').trim();
+  if (!url.startsWith('https://script.google.com/')) {
+    throw new SheetsApiError(
+      'URL ของ Google Apps Script ต้องขึ้นต้นด้วย https://script.google.com/',
+      400
+    );
+  }
 
   const recordRows = [
     RECORD_HEADERS,
-    ...payload.records.map((r) => [
-      r.id,
-      r.fiscalYear,
-      r.unitId,
-      r.unitName,
-      r.planCode,
-      r.title,
-      r.category,
-      r.recordType,
-      r.plannedAmount,
-      r.disbursedAmount,
-      r.status,
-      r.actionDate,
-      r.documentRef,
-      r.note,
-      r.updatedAt,
-      r.budgetSection || '',
-      r.outputName || '',
-      r.itemNo || '',
-      r.parentTitle || '',
-      r.venue || '',
-      r.isCompleted ? 'TRUE' : 'FALSE',
-      r.approvalStatus || '',
-      r.sentFromPlanDate || '',
-      r.targetQuarter || '',
-      r.scheduleText || '',
-      r.targetGroup || '',
-      r.outcomeSummary || '',
-    ]),
+    ...payload.records.map((r) => {
+      const resolved = resolveTrackingDetails(r);
+      return [
+        r.id,
+        r.fiscalYear,
+        r.unitId,
+        r.unitName,
+        r.planCode,
+        r.title,
+        r.category,
+        r.recordType,
+        r.plannedAmount,
+        r.disbursedAmount,
+        r.status,
+        r.actionDate,
+        r.documentRef,
+        r.note,
+        r.updatedAt,
+        r.budgetSection || '',
+        r.outputName || '',
+        r.itemNo || '',
+        r.parentTitle || '',
+        r.venue || '',
+        r.isCompleted ? 'TRUE' : 'FALSE',
+        r.approvalStatus || '',
+        r.sentFromPlanDate || '',
+        r.targetQuarter || '',
+        r.scheduleText || '',
+        r.targetGroup || '',
+        r.outcomeSummary || '',
+        resolved.stage,
+        resolved.progressPct,
+        resolved.riskLevel,
+        r.executiveNote || '',
+      ];
+    }),
   ];
 
   const ceilingRows = [
@@ -581,33 +529,66 @@ export async function writeAllBudgetData(
     ...payload.units.map((u) => [u.id, u.code, u.name, u.division]),
   ];
 
-  await sheetsFetch(
-    `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        valueInputOption: 'USER_ENTERED',
-        data: [
-          {
-            range: `'${TAB_RECORDS}'!A1:AA${recordRows.length}`,
-            values: recordRows,
-          },
-          {
-            range: `'${TAB_CEILINGS}'!A1:H${ceilingRows.length}`,
-            values: ceilingRows,
-          },
-          {
-            range: `'${TAB_UNITS}'!A1:D${unitRows.length}`,
-            values: unitRows,
-          },
-        ],
-      }),
-    }
-  );
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8',
+    },
+    body: JSON.stringify({
+      action: 'syncAll',
+      spreadsheetId: payload.spreadsheetId,
+      tabs: {
+        [TAB_RECORDS]: recordRows,
+        [TAB_CEILINGS]: ceilingRows,
+        [TAB_UNITS]: unitRows,
+      },
+    }),
+  });
 
-  return {
-    ...info,
-    lastSyncedAt: new Date().toISOString(),
-  };
+  if (!res.ok) {
+    throw new SheetsApiError(`ไม่สามารถส่งข้อมูลผ่าน Apps Script ได้ (${res.status})`, res.status);
+  }
+
+  try {
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      title?: string;
+      updatedAt?: string;
+    };
+    if (data && data.ok === false) {
+      throw new SheetsApiError(data.error || 'Apps Script แจ้งข้อผิดพลาดขณะบันทึก', 500);
+    }
+    return {
+      title: data?.title,
+      updatedAt: data?.updatedAt || new Date().toISOString(),
+    };
+  } catch (err) {
+    if (err instanceof SheetsApiError) throw err;
+    return { updatedAt: new Date().toISOString() };
+  }
 }
+
+export const COPYABLE_APPS_SCRIPT_CODE = `// วางโค้ดนี้ใน Google Sheets > ส่วนขยาย (Extensions) > Apps Script แล้ว Deploy > Web App (ผู้มีสิทธิ์: ทุกคน / Anyone)
+function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var ss = payload.spreadsheetId ? SpreadsheetApp.openById(payload.spreadsheetId) : SpreadsheetApp.getActiveSpreadsheet();
+    var tabs = payload.tabs || {};
+    Object.keys(tabs).forEach(function(tabName) {
+      var rows = tabs[tabName];
+      if (!rows || !rows.length) return;
+      var sheet = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
+      sheet.clearContents();
+      sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+      sheet.setFrozenRows(1);
+    });
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: true, title: ss.getName(), updatedAt: new Date().toISOString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}`;
