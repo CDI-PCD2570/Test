@@ -291,6 +291,7 @@ export default function App() {
             setRemoteUpdatePending(false);
             setSheetsModalOpen(false);
             setIsSyncing(false);
+            setActiveView('dashboard');
             setSelectedPeriod('ALL');
             setSelectedUnitId('ALL');
             setSystemRefreshKey((k) => k + 1);
@@ -655,34 +656,36 @@ export default function App() {
     setConfirmDialog({
       isOpen: true,
       title: 'ยืนยันยกเลิกการเชื่อมต่อ Google Sheet?',
-      description: `ต้องการยกเลิกการเชื่อมต่อกับ "${targetSheet.spreadsheetTitle}" และรีเฟรชระบบทันทีหรือไม่`,
+      description: `ต้องการยกเลิกการเชื่อมต่อกับ "${targetSheet.spreadsheetTitle}" และล้างข้อมูลที่ค้างอยู่ทั้งหมดเพื่อรีเซ็ตระบบใหม่ทันทีหรือไม่`,
       details: [
         `Sheet ID: ${targetSheet.spreadsheetId}`,
         'หยุดการซิงค์ Real-Time กับ Google Sheet นี้ทันที',
-        'รีเฟรชหน้าจอและสถานะระบบให้เป็นปัจจุบันแบบ Real-Time (ข้อมูลในเครื่องยังคงอยู่ครบ)',
+        'ลบข้อมูลโครงการ งบประมาณ และแคชที่ค้างอยู่ทั้งหมดเพื่อรีเซ็ตระบบใหม่ (Real-Time)',
       ],
-      confirmLabel: 'ยืนยันยกเลิกและรีเฟรชระบบ',
+      confirmLabel: 'ยืนยันยกเลิกและรีเซ็ตระบบ',
       cancelLabel: 'กลับไปก่อน',
       tone: 'danger',
       onConfirm: () => {
         setConfirmBusy(true);
         try {
           localStorage.removeItem(STORAGE_SHEET_META_KEY);
+          localStorage.removeItem('thai_budget_2570_state_v1');
+          localStorage.removeItem('thai_budget_2570_state_v2');
         } catch {
           // ignore storage errors
         }
 
-        const refreshedPayload: PersistedAppState = {
-          selectedYear,
-          units,
-          ceilings,
-          records,
+        const resetPayload: PersistedAppState = {
+          selectedYear: '2570',
+          units: DEFAULT_UNITS,
+          ceilings: [],
+          records: [],
           hasUnsyncedChanges: false,
           updatedAt: new Date().toISOString(),
         };
 
         try {
-          localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(refreshedPayload));
+          localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(resetPayload));
         } catch {
           // ignore storage quota errors
         }
@@ -693,7 +696,7 @@ export default function App() {
             ch.postMessage({
               sender: tabIdRef.current,
               type: 'sheet_disconnected',
-              state: refreshedPayload,
+              state: resetPayload,
             });
             ch.close();
           } catch {
@@ -702,11 +705,19 @@ export default function App() {
         }
 
         connectionRef.current = null;
+        hasUnsyncedRef.current = false;
+        isApplyingExternalSyncRef.current = false;
         setConnection(null);
+        setUnits(DEFAULT_UNITS);
+        setCeilings([]);
+        setRecords([]);
+        setSelectedYear('2570');
+        setActiveView('dashboard');
         setIsSyncing(false);
         setRemoteUpdatePending(false);
         setHasUnsyncedChanges(false);
         setSheetsModalOpen(false);
+        setImportModalOpen(false);
         setSelectedPeriod('ALL');
         setSelectedUnitId('ALL');
         setSystemRefreshKey((k) => k + 1);
@@ -714,7 +725,7 @@ export default function App() {
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
         showNotice(
           'success',
-          'ยกเลิกการเชื่อมต่อ Google Sheet และรีเฟรชระบบแบบ Real-Time เรียบร้อยแล้ว (ข้อมูลปัจจุบันยังคงอยู่ครบถ้วน)'
+          'ยกเลิกการเชื่อมต่อ Google Sheet และล้างข้อมูลที่ค้างอยู่เพื่อรีเซ็ตระบบใหม่เรียบร้อยแล้ว'
         );
       },
     });
