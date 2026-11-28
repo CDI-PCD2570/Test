@@ -27,6 +27,7 @@ import { BudgetCharts } from './components/BudgetCharts';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExecutiveReport } from './components/ExecutiveReport';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { ImportModal } from './components/ImportModal';
 import { InlineRecordForm } from './components/InlineRecordForm';
 import { RecordsLedger } from './components/RecordsLedger';
 import { SheetsModal } from './components/SheetsModal';
@@ -64,7 +65,6 @@ import {
   generateId,
   matchesQuarterFilter,
 } from './utils/formatters';
-import { parseOperationalPlanCSV } from './utils/csvImporter';
 import { buildStarterTemplate2570 } from './utils/starterTemplate';
 
 const STORAGE_SHEET_META_KEY = 'thai_budget_2570_sheet_meta';
@@ -153,8 +153,8 @@ export default function App() {
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const skipAutoReadRef = useRef(false);
-  const csvInputRef = useRef<HTMLInputElement>(null);
   const hasUnsyncedRef = useRef(false);
   hasUnsyncedRef.current = hasUnsyncedChanges;
   const [connection, setConnection] = useState<SheetConnectionInfo | null>(() => {
@@ -888,62 +888,49 @@ export default function App() {
     );
   };
 
-  const handleImportCSVFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleConfirmUniversalImport = ({
+    records: importedRecords,
+    ceilings: importedCeilings,
+    strategy,
+    fileName,
+    detectedFormat,
+  }: {
+    records: BudgetRecord[];
+    ceilings: BudgetCeiling[];
+    strategy: 'replace' | 'append';
+    fileName: string;
+    detectedFormat: string;
+  }) => {
+    const importedBudget = importedRecords.reduce((s, r) => s + r.plannedAmount, 0);
 
-    try {
-      const text = await file.text();
-      const imported = parseOperationalPlanCSV(text, selectedYear, units);
-      if (imported.length === 0) {
-        showNotice(
-          'error',
-          'ไม่พบโครงสร้างตารางโครงการที่รองรับในไฟล์ CSV (ต้องมีหัวคอลัมน์ กลุ่มงาน, โครงการ, งบประมาณ)'
-        );
-        return;
-      }
-
-      const importedBudget = imported.reduce((s, r) => s + r.plannedAmount, 0);
-      const importedDoneCount = imported.filter((r) => r.isCompleted).length;
-
-      const applyImport = () => {
-        setRecords((prev) => [
-          ...imported,
-          ...prev.filter((r) => r.fiscalYear !== selectedYear),
+    if (strategy === 'replace') {
+      setRecords((prev) => [
+        ...importedRecords,
+        ...prev.filter((r) => r.fiscalYear !== selectedYear),
+      ]);
+      if (importedCeilings.length > 0) {
+        setCeilings((prev) => [
+          ...importedCeilings.map((c) => ({ ...c, fiscalYear: selectedYear })),
+          ...prev.filter((c) => c.fiscalYear !== selectedYear),
         ]);
-        setEditingRecord(null);
-        setHasUnsyncedChanges(true);
-        showNotice(
-          'success',
-          `นำเข้าข้อมูลโครงการจาก "${file.name}" สำเร็จ (${imported.length} รายการ · งบรวม ฿${formatCurrencyTHB(importedBudget, true)})`
-        );
-      };
-
-      const existingYearCount = records.filter((r) => r.fiscalYear === selectedYear).length;
-      if (existingYearCount > 0) {
-        setConfirmDialog({
-          isOpen: true,
-          title: `นำเข้าข้อมูลโครงการจากไฟล์ CSV (${imported.length} รายการ)?`,
-          description: `การนำเข้าไฟล์ "${file.name}" จะแทนที่ข้อมูลโครงการเดิมของปีงบประมาณ พ.ศ. ${selectedYear}`,
-          details: [
-            `จำนวนโครงการ/กิจกรรมย่อยที่อ่านได้: ${imported.length} รายการ`,
-            `ดำเนินการเรียบร้อยแล้ว (TRUE): ${importedDoneCount} รายการ`,
-            `วงเงินงบประมาณรวมตามแผน: ฿${formatCurrencyTHB(importedBudget, true)}`,
-          ],
-          confirmLabel: 'ยืนยันนำเข้าข้อมูล',
-          tone: 'primary',
-          onConfirm: () => {
-            applyImport();
-            setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-          },
-        });
-      } else {
-        applyImport();
       }
-    } catch {
-      showNotice('error', 'ไม่สามารถอ่านไฟล์ CSV ได้ กรุณาตรวจสอบรูปแบบไฟล์');
+    } else {
+      setRecords((prev) => [...importedRecords, ...prev]);
+      if (importedCeilings.length > 0) {
+        setCeilings((prev) => [
+          ...importedCeilings.map((c) => ({ ...c, fiscalYear: selectedYear })),
+          ...prev,
+        ]);
+      }
     }
+
+    setEditingRecord(null);
+    setHasUnsyncedChanges(true);
+    setImportModalOpen(false);
+    showNotice(
+      'success',
+      `นำเข้าข้อมูลจาก "${fileName}" (${detectedFormat}) สำเร็จ ${importedRecords.length} รายการ · งบรวม ฿${formatCurrencyTHB(importedBudget, true)}`
+    );
   };
 
   const selectedFiscalInfo = FISCAL_YEARS.find((f) => f.value === selectedYear);
@@ -1155,20 +1142,13 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={csvInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                onChange={handleImportCSVFile}
-                className="hidden"
-              />
               <button
                 type="button"
-                onClick={() => csvInputRef.current?.click()}
+                onClick={() => setImportModalOpen(true)}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50/70 px-3.5 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 whitespace-nowrap shrink-0 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
               >
                 <Upload className="h-3.5 w-3.5" />
-                นำเข้า CSV แผนงาน
+                นำเข้าไฟล์ (ทุกประเภท)
               </button>
 
               <button
@@ -1463,6 +1443,16 @@ export default function App() {
         onPushToSheets={handlePushToSheetsConfirm}
         onDisconnectSheet={handleDisconnectSheet}
         onLoadStarterTemplate={handleLoadStarterTemplate}
+      />
+
+      {/* Universal Multi-Format File Import Modal */}
+      <ImportModal
+        isOpen={importModalOpen}
+        fiscalYear={selectedYear}
+        units={units}
+        existingYearCount={records.filter((r) => r.fiscalYear === selectedYear).length}
+        onClose={() => setImportModalOpen(false)}
+        onConfirmImport={handleConfirmUniversalImport}
       />
 
       {/* Explicit Confirmation Dialog for Mutations / Google Sheets Writes */}

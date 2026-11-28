@@ -140,27 +140,65 @@ interface RawParsedCsvRow {
  * ที่, กลุ่มงาน, โครงการ, งบประมาณ, สถานที่, ดำเนินการเรียบร้อย, สถานะขออนุมัติโครงการ,
  * ออกจากกง.ปสผ., ดำเนินการไตรมาส, กำหนดดำเนินการ วัน/เดือน/ปี, กลุ่มเป้าหมาย, ผลการดำเนินงาน
  */
-export function parseOperationalPlanCSV(
-  rawText: string,
+export function parseOperationalPlanMatrix(
+  matrix: string[][],
   fiscalYear: FiscalYear,
   units: DepartmentUnit[] = DEFAULT_UNITS
 ): BudgetRecord[] {
-  const matrix = parseCsvMatrix(rawText);
   if (matrix.length < 2) return [];
 
-  const headerRow = matrix[0].map((c) => c.trim());
-  const isAttachedFormat =
-    headerRow.some((h) => h.includes('กลุ่มงาน')) &&
-    headerRow.some((h) => h.includes('โครงการ'));
+  // Scan first 15 rows to locate the true header row (handles title banners above headers)
+  let headerIdx = -1;
+  for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+    const cells = matrix[r].map((c) => (c || '').trim());
+    const hasUnit = cells.some((h) => h.includes('กลุ่มงาน') || h.includes('หน่วยงาน'));
+    const hasProj = cells.some((h) => h.includes('โครงการ') || h.includes('กิจกรรม'));
+    if (hasUnit && hasProj) {
+      headerIdx = r;
+      break;
+    }
+  }
 
-  if (!isAttachedFormat) {
+  if (headerIdx === -1) {
     return [];
   }
+
+  const headerRow = matrix[headerIdx].map((c) => (c || '').replace(/\s+/g, ' ').trim());
+
+  // Check if this is our own app's exported CSV/Excel format (has "งบประมาณตามแผน" & "เบิกจ่ายจริง")
+  const isAppExportFormat =
+    headerRow.some((h) => h.includes('งบประมาณตามแผน')) &&
+    headerRow.some((h) => h.includes('เบิกจ่ายจริง'));
+  if (isAppExportFormat) {
+    return [];
+  }
+
+  const findCol = (predicates: Array<(h: string) => boolean>, fallback: number): number => {
+    for (const pred of predicates) {
+      const idx = headerRow.findIndex((h) => pred(h));
+      if (idx !== -1) return idx;
+    }
+    return fallback < headerRow.length ? fallback : -1;
+  };
+
+  const colIdx = {
+    itemNo: findCol([(h) => h === 'ที่', (h) => h.startsWith('ที่/'), (h) => h.includes('ลำดับ')], 0),
+    unitRaw: findCol([(h) => h.includes('กลุ่มงาน') && !h.includes('รับคืน'), (h) => h.includes('หน่วยงาน')], 1),
+    projectText: findCol([(h) => h === 'โครงการ', (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ') && !h.includes('หลัก'), (h) => h.includes('กิจกรรม')], 2),
+    budget: findCol([(h) => h.includes('งบประมาณ'), (h) => h.includes('วงเงิน'), (h) => h.includes('จำนวนเงิน')], 3),
+    venue: findCol([(h) => h.includes('สถานที่'), (h) => h.includes('พื้นที่')], 4),
+    completedRaw: findCol([(h) => h.includes('ดำเนินการเรียบร้อย'), (h) => h.includes('แล้วเสร็จ')], 5),
+    approvalStatus: findCol([(h) => h.includes('ขออนุมัติ'), (h) => h.includes('สถานะขอ')], 6),
+    sentFromPlanDate: findCol([(h) => h.includes('ปสผ'), (h) => h.includes('ออกจาก')], 7),
+    targetQuarter: findCol([(h) => h.includes('ไตรมาส')], 8),
+    scheduleText: findCol([(h) => h.includes('กำหนดดำเนินการ'), (h) => h.includes('วัน/เดือน/ปี')], 9),
+    targetGroup: findCol([(h) => h.includes('กลุ่มเป้าหมาย'), (h) => h.includes('เป้าหมาย')], 10),
+    outcomeSummary: findCol([(h) => h.includes('ผลการดำเนินงาน'), (h) => h.includes('สรุปผล')], 11),
+  };
 
   let currentSection = 'งบดำเนินงาน';
   let currentOutput = 'ผลผลิตที่ 1 การจัดการฐานข้อมูลเพื่อการพัฒนาชุมชน';
   let currentParentUnit: DepartmentUnit = units[0];
-  let currentParentTitle = '';
   let currentParentApproval = '';
   let currentParentSentDate = '';
   let currentParentNo = '';
@@ -175,24 +213,31 @@ export function parseOperationalPlanCSV(
     }
   > = [];
 
-  for (let i = 1; i < matrix.length; i++) {
+  const getCell = (cols: string[], idx: number): string =>
+    idx >= 0 && idx < cols.length ? (cols[idx] || '').trim() : '';
+
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
     const cols = matrix[i];
     if (!cols || cols.every((c) => !c || !c.trim())) continue;
 
-    const itemNo = (cols[0] || '').trim();
-    const unitRaw = (cols[1] || '').trim();
-    const projectText = (cols[2] || '').trim();
-    const budget = parseAmount(cols[3] || '');
-    const venue = (cols[4] || '').trim();
-    const completedRaw = (cols[5] || '').trim().toUpperCase();
-    const approvalStatus = (cols[6] || '').trim();
-    const sentFromPlanDate = normalizeSentDate(cols[7] || '');
-    const targetQuarter = (cols[8] || '').trim();
-    const scheduleText = (cols[9] || '').trim();
-    const targetGroup = (cols[10] || '').trim();
-    const outcomeSummary = (cols[11] || '').trim();
+    const itemNo = getCell(cols, colIdx.itemNo);
+    const unitRaw = getCell(cols, colIdx.unitRaw);
+    const projectText = getCell(cols, colIdx.projectText);
+    const budget = parseAmount(getCell(cols, colIdx.budget));
+    const venue = getCell(cols, colIdx.venue);
+    const completedRaw = getCell(cols, colIdx.completedRaw).toUpperCase();
+    const approvalStatus = getCell(cols, colIdx.approvalStatus);
+    const sentFromPlanDate = normalizeSentDate(getCell(cols, colIdx.sentFromPlanDate));
+    const targetQuarter = getCell(cols, colIdx.targetQuarter);
+    const scheduleText = getCell(cols, colIdx.scheduleText);
+    const targetGroup = getCell(cols, colIdx.targetGroup);
+    const outcomeSummary = getCell(cols, colIdx.outcomeSummary);
 
     if (!projectText && budget === 0) continue;
+    // Stop if reaching exported summary footer
+    if (projectText.startsWith('สรุปกรอบงบประมาณ') || itemNo.startsWith('สรุปกรอบงบประมาณ')) {
+      break;
+    }
 
     // Detect Section header rows ("งบดำเนินงาน", "งบฝึกอบรม", etc.)
     if (!itemNo && !unitRaw && budget === 0 && (projectText.startsWith('งบ') || projectText.includes('งบฝึกอบรม'))) {
@@ -213,7 +258,6 @@ export function parseOperationalPlanCSV(
     if (itemNo && unitRaw) {
       currentParentUnit = resolveUnitByLabel(unitRaw, units);
       currentParentNo = itemNo;
-      currentParentTitle = projectText;
       currentParentApproval = approvalStatus;
       currentParentSentDate = sentFromPlanDate;
     }
@@ -283,7 +327,13 @@ export function parseOperationalPlanCSV(
     const topPrefix = row.subItemNo.split('.')[0];
     const parentInfo = parentTitlesByPrefix.get(`${row.section}::${row.output}::${topPrefix}`);
     const isSubActivity = !row.itemNo && !row.unitRaw;
-    const isCompleted = row.completedRaw === 'TRUE';
+    const isCompleted =
+      row.completedRaw === 'TRUE' ||
+      row.completedRaw === 'YES' ||
+      row.completedRaw === 'ใช่' ||
+      row.completedRaw.includes('เรียบร้อย') ||
+      row.completedRaw.includes('เสร็จ') ||
+      row.completedRaw === '✓';
 
     const status: RecordStatus = isCompleted
       ? 'ดำเนินการเรียบร้อยแล้ว'
@@ -327,3 +377,14 @@ export function parseOperationalPlanCSV(
     };
   });
 }
+
+export function parseOperationalPlanCSV(
+  rawText: string,
+  fiscalYear: FiscalYear,
+  units: DepartmentUnit[] = DEFAULT_UNITS
+): BudgetRecord[] {
+  const matrix = parseCsvMatrix(rawText);
+  return parseOperationalPlanMatrix(matrix, fiscalYear, units);
+}
+
+export { inferCategory, normalizeSentDate, parseAmount, quarterToIsoDate };
