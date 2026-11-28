@@ -202,13 +202,13 @@ export function resolveUnitByLabel(
 }
 
 export type ProjectTrackingStage =
-  | 'ยังไม่เริ่ม / รอจัดทำโครงการ'
-  | 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)'
-  | 'ส่งคืนแก้ไข / ปรับปรุงโครงการ'
-  | 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ'
-  | 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล'
-  | 'ดำเนินการและเบิกจ่ายเสร็จสิ้น'
-  | 'ชะลอ / ยกเลิก';
+  | 'เสนอ กง.ปสผ.'
+  | 'กลุ่มงานรับคืน/แก้ไข'
+  | 'อยู่ระหว่างตรวจสอบภายใน'
+  | 'อนุมัติแล้ว'
+  | 'อยู่ระหว่างดำเนินโครงการ'
+  | 'เสร็จสมบูรณ์'
+  | 'ชะลอ/ยกเลิก';
 
 export const PROJECT_TRACKING_STAGES: Array<{
   stage: ProjectTrackingStage;
@@ -217,44 +217,44 @@ export const PROJECT_TRACKING_STAGES: Array<{
   tone: 'slate' | 'blue' | 'amber' | 'indigo' | 'cyan' | 'teal' | 'rose';
 }> = [
   {
-    stage: 'ยังไม่เริ่ม / รอจัดทำโครงการ',
-    shortLabel: 'รอจัดทำโครงการ',
-    defaultPct: 10,
-    tone: 'slate',
-  },
-  {
-    stage: 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)',
-    shortLabel: 'เสนอ กง.ปสผ.',
+    stage: 'เสนอ กง.ปสผ.',
+    shortLabel: '1. เสนอ กง.ปสผ.',
     defaultPct: 25,
     tone: 'blue',
   },
   {
-    stage: 'ส่งคืนแก้ไข / ปรับปรุงโครงการ',
-    shortLabel: 'กลุ่มงานรับคืน/แก้ไข',
+    stage: 'กลุ่มงานรับคืน/แก้ไข',
+    shortLabel: '2. กลุ่มงานรับคืน/แก้ไข',
     defaultPct: 35,
     tone: 'amber',
   },
   {
-    stage: 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ',
-    shortLabel: 'อนุมัติแล้ว',
-    defaultPct: 55,
-    tone: 'indigo',
-  },
-  {
-    stage: 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล',
-    shortLabel: 'กำลังจัด/สรุปผล',
-    defaultPct: 80,
+    stage: 'อยู่ระหว่างตรวจสอบภายใน',
+    shortLabel: '3. อยู่ระหว่างตรวจสอบภายใน',
+    defaultPct: 45,
     tone: 'cyan',
   },
   {
-    stage: 'ดำเนินการและเบิกจ่ายเสร็จสิ้น',
-    shortLabel: 'เสร็จสิ้นสมบูรณ์',
+    stage: 'อนุมัติแล้ว',
+    shortLabel: '4. อนุมัติแล้ว',
+    defaultPct: 60,
+    tone: 'indigo',
+  },
+  {
+    stage: 'อยู่ระหว่างดำเนินโครงการ',
+    shortLabel: '5. อยู่ระหว่างดำเนินโครงการ',
+    defaultPct: 80,
+    tone: 'slate',
+  },
+  {
+    stage: 'เสร็จสมบูรณ์',
+    shortLabel: '6. เสร็จสมบูรณ์',
     defaultPct: 100,
     tone: 'teal',
   },
   {
-    stage: 'ชะลอ / ยกเลิก',
-    shortLabel: 'ชะลอ/ยกเลิก',
+    stage: 'ชะลอ/ยกเลิก',
+    shortLabel: '7. ชะลอ/ยกเลิก',
     defaultPct: 0,
     tone: 'rose',
   },
@@ -277,6 +277,36 @@ function hasEditOrReturnKeyword(text: string): boolean {
     text.includes('ส่งกลับ') ||
     text.includes('รับคืน')
   );
+}
+
+export function mapLegacyStage(raw?: string): ProjectTrackingStage | undefined {
+  const v = (raw || '').trim();
+  if (!v) return undefined;
+  if (PROJECT_TRACKING_STAGES.some((s) => s.stage === v)) {
+    return v as ProjectTrackingStage;
+  }
+  if (v === 'ยังไม่เริ่ม / รอจัดทำโครงการ' || v === 'รอจัดทำโครงการ') {
+    return 'กลุ่มงานรับคืน/แก้ไข';
+  }
+  if (v === 'ส่งคืนแก้ไข / ปรับปรุงโครงการ') {
+    return 'กลุ่มงานรับคืน/แก้ไข';
+  }
+  if (v === 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)') {
+    return 'เสนอ กง.ปสผ.';
+  }
+  if (v === 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ') {
+    return 'อนุมัติแล้ว';
+  }
+  if (v === 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล' || v === 'กำลังจัด/สรุปผล') {
+    return 'อยู่ระหว่างดำเนินโครงการ';
+  }
+  if (v === 'ดำเนินการและเบิกจ่ายเสร็จสิ้น' || v === 'เสร็จสิ้นสมบูรณ์') {
+    return 'เสร็จสมบูรณ์';
+  }
+  if (v === 'ชะลอ / ยกเลิก') {
+    return 'ชะลอ/ยกเลิก';
+  }
+  return undefined;
 }
 
 export function resolveTrackingDetails(
@@ -306,33 +336,32 @@ export function resolveTrackingDetails(
     r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
   );
 
+  const explicitStage = mapLegacyStage(r.trackingStage);
   let stage: ProjectTrackingStage;
-  if (r.trackingStage && PROJECT_TRACKING_STAGES.some((s) => s.stage === r.trackingStage)) {
-    stage = r.trackingStage;
+  if (explicitStage) {
+    stage = explicitStage;
   } else if (r.status === 'ชะลอ/ยกเลิก') {
-    stage = 'ชะลอ / ยกเลิก';
+    stage = 'ชะลอ/ยกเลิก';
   } else if (isDone) {
-    stage = 'ดำเนินการและเบิกจ่ายเสร็จสิ้น';
+    stage = 'เสร็จสมบูรณ์';
   } else if (needsRevision) {
-    stage = 'ส่งคืนแก้ไข / ปรับปรุงโครงการ';
+    stage = 'กลุ่มงานรับคืน/แก้ไข';
+  } else if (approval.includes('ตรวจสอบภายใน')) {
+    stage = 'อยู่ระหว่างตรวจสอบภายใน';
   } else if (approval.includes('อนุมัติโครงการแล้ว') || approval.includes('ศพช.')) {
-    stage = 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ';
-  } else if (
-    r.status === 'อยู่ระหว่างดำเนินการ' &&
-    (r.outcomeSummary || '').trim().length > 0
-  ) {
-    stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
+    stage = 'อนุมัติแล้ว';
   } else if (
     approval.includes('ปสผ') ||
     approval.includes('เสนอ') ||
-    approval.includes('ตรวจสอบภายใน') ||
+    approval.includes('อพช') ||
+    approval.includes('เขียนโครงการ') ||
     Boolean(r.sentFromPlanDate)
   ) {
-    stage = 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)';
+    stage = 'เสนอ กง.ปสผ.';
   } else if (r.status === 'อยู่ระหว่างดำเนินการ') {
-    stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
+    stage = 'อยู่ระหว่างดำเนินโครงการ';
   } else {
-    stage = 'ยังไม่เริ่ม / รอจัดทำโครงการ';
+    stage = 'กลุ่มงานรับคืน/แก้ไข';
   }
 
   let progressPct =
@@ -340,10 +369,8 @@ export function resolveTrackingDetails(
       ? Math.min(100, Math.max(0, Math.round(r.progressPct)))
       : isSubmittedToDg && !needsRevision
         ? 45
-        : approval.includes('ตรวจสอบภายใน') && !needsRevision
-          ? 30
-          : PROJECT_TRACKING_STAGES.find((s) => s.stage === stage)?.defaultPct ?? 0;
-  if (isDone && !r.trackingStage) {
+        : PROJECT_TRACKING_STAGES.find((s) => s.stage === stage)?.defaultPct ?? 0;
+  if (isDone && !explicitStage) {
     progressPct = 100;
   }
 
@@ -351,7 +378,7 @@ export function resolveTrackingDetails(
   if (r.riskLevel && PROJECT_RISK_LEVELS.includes(r.riskLevel)) {
     riskLevel = r.riskLevel;
   } else if (
-    stage === 'ชะลอ / ยกเลิก' ||
+    stage === 'ชะลอ/ยกเลิก' ||
     (needsRevision &&
       (issueAndNext.includes('ผอ.') ||
         issueAndNext.includes('ส่งกลับ') ||
@@ -359,7 +386,7 @@ export function resolveTrackingDetails(
   ) {
     riskLevel = 'เร่งด่วน/ล่าช้า';
   } else if (
-    stage === 'ส่งคืนแก้ไข / ปรับปรุงโครงการ' ||
+    stage === 'กลุ่มงานรับคืน/แก้ไข' ||
     issueAndNext.includes('ปรับแผน')
   ) {
     riskLevel = 'เฝ้าระวัง';

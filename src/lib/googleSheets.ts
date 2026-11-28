@@ -6,6 +6,7 @@ import {
   EXPENSE_CATEGORIES,
   ExpenseCategory,
   FiscalYear,
+  mapLegacyStage,
   PROJECT_RISK_LEVELS,
   PROJECT_TRACKING_STAGES,
   ProjectRiskLevel,
@@ -178,7 +179,8 @@ function normalizeStatus(raw: string): RecordStatus {
 function normalizeTrackingStage(raw: string): ProjectTrackingStage | undefined {
   const v = (raw || '').trim();
   const found = PROJECT_TRACKING_STAGES.find((s) => s.stage === v || s.shortLabel === v);
-  return found?.stage;
+  if (found) return found.stage;
+  return mapLegacyStage(v);
 }
 
 function normalizeRiskLevel(raw: string): ProjectRiskLevel | undefined {

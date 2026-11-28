@@ -6,11 +6,15 @@ import {
   Award,
   Ban,
   Building2,
+  Calendar,
   CheckCheck,
   CheckCircle2,
+  ChevronRight,
   ClipboardList,
   Clock,
   Download,
+  ExternalLink,
+  Eye,
   FileText,
   Layers,
   MapPin,
@@ -18,6 +22,7 @@ import {
   Search,
   TrendingUp,
   Users,
+  X,
 } from 'lucide-react';
 import {
   BudgetCeiling,
@@ -40,7 +45,6 @@ import {
   formatCurrencyTHB,
   formatPercent,
   formatThaiDate,
-  getPrimaryFiscalQuarter,
 } from '../utils/formatters';
 
 interface ExecutiveReportProps {
@@ -120,10 +124,12 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   onOpenTrackingView,
 }) => {
   const [detailTab, setDetailTab] = useState<'units' | 'sections' | 'approval' | 'categories'>('units');
+  const [trackerStatusFilter, setTrackerStatusFilter] = useState<'ALL' | RecordStatus>('ALL');
   const [trackerStageFilter, setTrackerStageFilter] = useState<'ALL' | ProjectTrackingStage>('ALL');
   const [trackerRiskFilter, setTrackerRiskFilter] = useState<'ALL' | ProjectRiskLevel>('ALL');
   const [trackerSearch, setTrackerSearch] = useState('');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
   const centralCeiling = useMemo(
     () =>
@@ -259,11 +265,18 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
     };
   }, [unitRows]);
 
-  // Status Breakdown across all 5 statuses
+  // Scoped records by selected unit for linked Status + 7-Stage pipeline
+  const unitScopedRecords = useMemo(() => {
+    return selectedUnitId === 'ALL'
+      ? yearRecords
+      : yearRecords.filter((r) => r.unitId === selectedUnitId);
+  }, [selectedUnitId, yearRecords]);
+
+  // Status Breakdown across all 5 statuses (linked with 7-stage tracker)
   const statusBreakdown = useMemo(() => {
-    const totalCount = Math.max(yearRecords.length, 1);
+    const totalCount = Math.max(unitScopedRecords.length, 1);
     return RECORD_STATUS_OPTIONS.map((status) => {
-      const matched = yearRecords.filter((r) => r.status === status);
+      const matched = unitScopedRecords.filter((r) => r.status === status);
       const amount = matched.reduce(
         (s, r) => s + (r.plannedAmount || r.disbursedAmount),
         0
@@ -276,35 +289,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
         ...getStatusVisual(status),
       };
     });
-  }, [yearRecords]);
-
-  // Quarterly Summary
-  const quarterlySummary = useMemo(() => {
-    const quarters: Array<{ key: 'Q1' | 'Q2' | 'Q3' | 'Q4'; label: string }> = [
-      { key: 'Q1', label: 'ไตรมาส 1 (ต.ค. – ธ.ค.)' },
-      { key: 'Q2', label: 'ไตรมาส 2 (ม.ค. – มี.ค.)' },
-      { key: 'Q3', label: 'ไตรมาส 3 (เม.ย. – มิ.ย.)' },
-      { key: 'Q4', label: 'ไตรมาส 4 (ก.ค. – ก.ย.)' },
-    ];
-    return quarters.map((q) => {
-      const qRecs = yearRecords.filter(
-        (r) => r.status !== 'ชะลอ/ยกเลิก' && getPrimaryFiscalQuarter(r) === q.key
-      );
-      const planned = qRecs.reduce((s, r) => s + r.plannedAmount, 0);
-      const disbursed = qRecs.reduce((s, r) => s + r.disbursedAmount, 0);
-      const completed = qRecs.filter(
-        (r) => r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
-      ).length;
-      return {
-        ...q,
-        count: qRecs.length,
-        completed,
-        planned,
-        disbursed,
-        execPct: planned > 0 ? (disbursed / planned) * 100 : disbursed > 0 ? 100 : 0,
-      };
-    });
-  }, [yearRecords]);
+  }, [unitScopedRecords]);
 
   // Budget Section & Output Breakdown (งบดำเนินงาน / ผลผลิตที่ 1-2 / งบฝึกอบรม)
   const sectionOutputBreakdown = useMemo(() => {
@@ -434,16 +419,19 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
     [unitRows]
   );
 
-  // Detailed 7-Stage Executive Pipeline Breakdown
+  // Records scoped by unit AND clicked operational status
+  const statusScopedRecords = useMemo(() => {
+    return trackerStatusFilter === 'ALL'
+      ? unitScopedRecords
+      : unitScopedRecords.filter((r) => r.status === trackerStatusFilter);
+  }, [trackerStatusFilter, unitScopedRecords]);
+
+  // Detailed 7-Stage Executive Pipeline Breakdown (linked to Status summary)
   const stagePipeline = useMemo(() => {
-    const scoped =
-      selectedUnitId === 'ALL'
-        ? yearRecords
-        : yearRecords.filter((r) => r.unitId === selectedUnitId);
-    const total = Math.max(scoped.length, 1);
+    const total = Math.max(statusScopedRecords.length, 1);
 
     return PROJECT_TRACKING_STAGES.map((stageMeta) => {
-      const matched = scoped.filter(
+      const matched = statusScopedRecords.filter(
         (r) => resolveTrackingDetails(r).stage === stageMeta.stage
       );
       const planned = matched.reduce((s, r) => s + r.plannedAmount, 0);
@@ -456,38 +444,33 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
         disbursed,
       };
     });
-  }, [selectedUnitId, yearRecords]);
+  }, [statusScopedRecords]);
 
-  // Risk / Urgency Counts
+  // Risk / Urgency Counts (linked to Status summary)
   const riskCounts = useMemo(() => {
-    const scoped =
-      selectedUnitId === 'ALL'
-        ? yearRecords
-        : yearRecords.filter((r) => r.unitId === selectedUnitId);
     const counts: Record<ProjectRiskLevel, number> = {
       'ปกติ': 0,
       'เฝ้าระวัง': 0,
       'เร่งด่วน/ล่าช้า': 0,
     };
     let avgProgress = 0;
-    for (const r of scoped) {
+    for (const r of statusScopedRecords) {
       const t = resolveTrackingDetails(r);
       counts[t.riskLevel] += 1;
       avgProgress += t.progressPct;
     }
     return {
-      total: scoped.length,
-      avgProgress: scoped.length > 0 ? avgProgress / scoped.length : 0,
+      total: statusScopedRecords.length,
+      avgProgress: statusScopedRecords.length > 0 ? avgProgress / statusScopedRecords.length : 0,
       counts,
     };
-  }, [selectedUnitId, yearRecords]);
+  }, [statusScopedRecords]);
 
   // Filtered Projects for Detailed Executive Tracker Table
   const trackedProjects = useMemo(() => {
     const q = trackerSearch.trim().toLowerCase();
-    return yearRecords
+    return statusScopedRecords
       .filter((r) => {
-        if (selectedUnitId !== 'ALL' && r.unitId !== selectedUnitId) return false;
         const tracking = resolveTrackingDetails(r);
         if (trackerStageFilter !== 'ALL' && tracking.stage !== trackerStageFilter) {
           return false;
@@ -520,7 +503,12 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
         if (rCmp !== 0) return rCmp;
         return (b.record.plannedAmount || 0) - (a.record.plannedAmount || 0);
       });
-  }, [selectedUnitId, trackerRiskFilter, trackerSearch, trackerStageFilter, yearRecords]);
+  }, [statusScopedRecords, trackerRiskFilter, trackerSearch, trackerStageFilter]);
+
+  const selectedProjectRecord = useMemo(
+    () => (selectedProjectId ? yearRecords.find((r) => r.id === selectedProjectId) ?? null : null),
+    [selectedProjectId, yearRecords]
+  );
 
   return (
     <section
@@ -700,190 +688,111 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
         </div>
       </div>
 
-      {/* Band 2: Comparative Unit Bars (Left) + Status & Quarterly Execution (Right) */}
-      <div className="grid grid-cols-1 divide-y divide-slate-200 border-b border-slate-200 lg:grid-cols-12 lg:divide-y-0 lg:divide-x dark:divide-slate-800 dark:border-slate-800">
-        {/* Left: 7 Units Comparative Disbursement */}
-        <div className="p-5 lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
-            <div className="flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                เปรียบเทียบการใช้งบประมาณรายหน่วยงาน / สังกัด (คลิกเพื่อกรอง)
-              </h3>
-            </div>
+      {/* Band 2: Comparative Unit Bars (Full Width Responsive Grid) */}
+      <div className="border-b border-slate-200 p-5 dark:border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-4">
+          <div className="flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+              เปรียบเทียบการใช้งบประมาณรายหน่วยงาน / สังกัด (คลิกเพื่อกรอง)
+            </h3>
+          </div>
+          {centralCeiling > 0 && (
             <span className="text-[11px] text-slate-600 dark:text-slate-300">
               งบรวมส่วนกลาง (ไม่แยกหน่วยงาน): ฿{formatCurrencyTHB(centralCeiling, true)}
             </span>
-          </div>
-
-          <div className="space-y-3">
-            {unitRows.map((row) => {
-              const isSelected = selectedUnitId === row.unitId;
-              const allocatedWidthPct =
-                row.allocatedTotal > 0
-                  ? Math.max(4, (row.allocatedTotal / maxUnitScale) * 100)
-                  : 0;
-              const fillPct = Math.min(100, Math.max(0, row.disbursementPct));
-              const fillBarColor =
-                row.statusTone === 'rose'
-                  ? 'bg-rose-500'
-                  : row.statusTone === 'emerald'
-                    ? 'bg-emerald-500'
-                    : row.statusTone === 'amber'
-                      ? 'bg-amber-500'
-                      : 'bg-blue-600';
-
-              return (
-                <button
-                  key={row.unitId}
-                  type="button"
-                  onClick={() =>
-                    onSelectUnit(selectedUnitId === row.unitId ? 'ALL' : row.unitId)
-                  }
-                  className={`block w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
-                    isSelected
-                      ? 'border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40'
-                      : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-800/70'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                      {row.unitName}
-                    </span>
-                    <div className="flex items-center gap-3 font-mono-num text-xs">
-                      <span className="text-slate-600 dark:text-slate-300">
-                        เบิกจ่าย ฿{formatCurrencyTHB(row.disbursedTotal, true)} / ฿
-                        {formatCurrencyTHB(row.allocatedTotal, true)}
-                      </span>
-                      <span
-                        className={`font-bold ${
-                          row.statusTone === 'rose'
-                            ? 'text-rose-600 dark:text-rose-300'
-                            : row.statusTone === 'emerald'
-                              ? 'text-emerald-700 dark:text-emerald-300'
-                              : row.statusTone === 'amber'
-                                ? 'text-amber-700 dark:text-amber-300'
-                                : row.statusTone === 'blue'
-                                  ? 'text-blue-700 dark:text-blue-300'
-                                  : 'text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {formatPercent(row.disbursementPct)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Proportional Track */}
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                    {row.allocatedTotal > 0 ? (
-                      <div
-                        className="h-full rounded-full bg-slate-300/80 dark:bg-slate-700"
-                        style={{ width: `${allocatedWidthPct}%` }}
-                      >
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${fillBarColor}`}
-                          style={{ width: `${fillPct}%` }}
-                        />
-                      </div>
-                    ) : row.disbursedTotal > 0 ? (
-                      <div
-                        className={`h-full rounded-full ${fillBarColor}`}
-                        style={{
-                          width: `${Math.min(100, (row.disbursedTotal / maxUnitScale) * 100)}%`,
-                        }}
-                      />
-                    ) : null}
-                  </div>
-
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                    <span>
-                      {row.projectCount} รายการ · เสร็จสิ้น/เบิกแล้ว {row.completedCount} ·
-                      กำลังดำเนินการ {row.inProgressCount}
-                    </span>
-                    <span>{row.statusLabel}</span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+          )}
         </div>
 
-        {/* Right: Status Breakdown & Quarterly Execution */}
-        <div className="flex flex-col divide-y divide-slate-200 lg:col-span-5 dark:divide-slate-800">
-          {/* Status Distribution */}
-          <div className="p-5">
-            <div className="flex items-center gap-2 pb-3.5">
-              <Layers className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                สรุปตามสถานะการดำเนินงาน (5 สถานะ)
-              </h3>
-            </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          {unitRows.map((row) => {
+            const isSelected = selectedUnitId === row.unitId;
+            const allocatedWidthPct =
+              row.allocatedTotal > 0
+                ? Math.max(4, (row.allocatedTotal / maxUnitScale) * 100)
+                : 0;
+            const fillPct = Math.min(100, Math.max(0, row.disbursementPct));
+            const fillBarColor =
+              row.statusTone === 'rose'
+                ? 'bg-rose-500'
+                : row.statusTone === 'emerald'
+                  ? 'bg-emerald-500'
+                  : row.statusTone === 'amber'
+                    ? 'bg-amber-500'
+                    : 'bg-blue-600';
 
-            <div className="space-y-3">
-              {statusBreakdown.map((item) => {
-                const IconComp = item.icon;
-                return (
-                  <div key={item.status} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span
-                        className={`inline-flex items-center gap-1.5 font-medium ${item.textClass}`}
-                      >
-                        <IconComp className="h-3.5 w-3.5 shrink-0" />
-                        {item.status}
-                      </span>
-                      <span className="font-mono-num text-slate-700 dark:text-slate-200">
-                        <strong>{item.count}</strong> รายการ · ฿{formatCompactTHB(item.amount)} (
-                        {formatPercent(item.sharePct)})
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+            return (
+              <button
+                key={row.unitId}
+                type="button"
+                onClick={() =>
+                  onSelectUnit(selectedUnitId === row.unitId ? 'ALL' : row.unitId)
+                }
+                className={`block w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors ${
+                  isSelected
+                    ? 'border-blue-500 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/40'
+                    : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {row.unitName}
+                  </span>
+                  <div className="flex items-center gap-3 font-mono-num text-xs">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      เบิกจ่าย ฿{formatCurrencyTHB(row.disbursedTotal, true)} / ฿
+                      {formatCurrencyTHB(row.allocatedTotal, true)}
+                    </span>
+                    <span
+                      className={`font-bold ${
+                        row.statusTone === 'rose'
+                          ? 'text-rose-600 dark:text-rose-300'
+                          : row.statusTone === 'emerald'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : row.statusTone === 'amber'
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : row.statusTone === 'blue'
+                                ? 'text-blue-700 dark:text-blue-300'
+                                : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {formatPercent(row.disbursementPct)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Proportional Track */}
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  {row.allocatedTotal > 0 ? (
+                    <div
+                      className="h-full rounded-full bg-slate-300/80 dark:bg-slate-700"
+                      style={{ width: `${allocatedWidthPct}%` }}
+                    >
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${item.barClass}`}
-                        style={{ width: `${item.count > 0 ? Math.max(3, item.sharePct) : 0}%` }}
+                        className={`h-full rounded-full transition-all duration-300 ${fillBarColor}`}
+                        style={{ width: `${fillPct}%` }}
                       />
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+                  ) : row.disbursedTotal > 0 ? (
+                    <div
+                      className={`h-full rounded-full ${fillBarColor}`}
+                      style={{
+                        width: `${Math.min(100, (row.disbursedTotal / maxUnitScale) * 100)}%`,
+                      }}
+                    />
+                  ) : null}
+                </div>
 
-          {/* Quarterly Summary Table */}
-          <div className="flex-1 p-5">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white pb-3">
-              สรุปผลการเบิกจ่ายรายไตรมาส (พ.ศ. {fiscalYear})
-            </h3>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-left font-semibold text-slate-600 dark:border-slate-800 dark:text-slate-300">
-                    <th className="py-2 pr-2">ไตรมาส</th>
-                    <th className="py-2 px-2 text-right">รายการ</th>
-                    <th className="py-2 px-2 text-right">แผนงบ (฿)</th>
-                    <th className="py-2 pl-2 text-right">เบิกจ่ายจริง (฿)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {quarterlySummary.map((q) => (
-                    <tr key={q.key}>
-                      <td className="py-2.5 pr-2 font-medium text-slate-800 dark:text-slate-200">
-                        {q.label}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num text-slate-700 dark:text-slate-300">
-                        {q.count}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono-num text-blue-700 dark:text-blue-300">
-                        {formatCompactTHB(q.planned)}
-                      </td>
-                      <td className="py-2.5 pl-2 text-right font-mono-num font-semibold text-rose-600 dark:text-rose-300">
-                        {formatCompactTHB(q.disbursed)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                  <span>
+                    {row.projectCount} รายการ · เสร็จสิ้น/เบิกแล้ว {row.completedCount} ·
+                    กำลังดำเนินการ {row.inProgressCount}
+                  </span>
+                  <span>{row.statusLabel}</span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -1243,310 +1152,425 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
         )}
       </div>
 
-      {/* Band 4: Detailed Executive Project Tracking Pipeline & Matrix */}
-      <div className="border-b border-slate-200 p-5 dark:border-slate-800">
-        <div className="flex flex-col gap-3 pb-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-start gap-2.5">
-            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300">
-              <Activity className="h-4 w-4" />
+      {/* Band 4: Linked Operational Status (5) + Detailed 7-Stage Executive Tracking & Deep-Dive */}
+      <div className="border-b border-slate-200 dark:border-slate-800">
+        {/* Connected Top Strip: 5 Status Summary (Left) + 7-Stage Executive Pipeline (Right) */}
+        <div className="grid grid-cols-1 divide-y divide-slate-200 border-b border-slate-200 lg:grid-cols-12 lg:divide-y-0 lg:divide-x dark:divide-slate-800 dark:border-slate-800">
+          {/* Left: Clickable Operational Status Summary (5 Statuses) */}
+          <div className="p-5 lg:col-span-4">
+            <div className="flex items-center justify-between gap-2 pb-3.5">
+              <div className="flex items-center gap-2">
+                <Layers className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    สรุปสถานะการดำเนินงาน
+                  </h3>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    คลิกเลือกสถานะเพื่อดูรายการเชื่อมโยงกับ 7 ระยะ
+                  </p>
+                </div>
+              </div>
+              {trackerStatusFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setTrackerStatusFilter('ALL')}
+                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  ทั้งหมด
+                </button>
+              )}
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900 sm:text-base dark:text-white">
-                สถานะการติดตามโครงการอย่างละเอียดสำหรับผู้บริหาร (7 ระยะ · ความคืบหน้า &amp; ความเร่งด่วน)
-              </h3>
-              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                ความคืบหน้าเฉลี่ยภาพรวม{' '}
-                <strong className="font-mono-num text-indigo-700 dark:text-indigo-300">
-                  {formatPercent(riskCounts.avgProgress)}
-                </strong>{' '}
-                · คลิกขั้นตอนหรือระดับความเสี่ยงด้านล่างเพื่อเจาะดูรายโครงการและอัปเดตสถานะได้ทันที
-              </p>
-            </div>
-          </div>
 
-          <div className="no-print flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTrackerRiskFilter('ALL')}
-              className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                trackerRiskFilter === 'ALL'
-                  ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
-              }`}
-            >
-              ทั้งหมด ({riskCounts.total})
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setTrackerRiskFilter((v) =>
-                  v === 'เร่งด่วน/ล่าช้า' ? 'ALL' : 'เร่งด่วน/ล่าช้า'
-                )
-              }
-              className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                trackerRiskFilter === 'เร่งด่วน/ล่าช้า'
-                  ? 'border-rose-600 bg-rose-600 text-white'
-                  : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300'
-              }`}
-            >
-              เร่งด่วน/ล่าช้า ({riskCounts.counts['เร่งด่วน/ล่าช้า']})
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setTrackerRiskFilter((v) => (v === 'เฝ้าระวัง' ? 'ALL' : 'เฝ้าระวัง'))
-              }
-              className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                trackerRiskFilter === 'เฝ้าระวัง'
-                  ? 'border-amber-600 bg-amber-600 text-white'
-                  : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
-              }`}
-            >
-              เฝ้าระวัง ({riskCounts.counts['เฝ้าระวัง']})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTrackerRiskFilter((v) => (v === 'ปกติ' ? 'ALL' : 'ปกติ'))}
-              className={`min-h-[34px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-                trackerRiskFilter === 'ปกติ'
-                  ? 'border-emerald-600 bg-emerald-600 text-white'
-                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
-              }`}
-            >
-              ปกติ ({riskCounts.counts['ปกติ']})
-            </button>
-          </div>
-        </div>
-
-        {/* 7-Stage Pipeline Grid */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-7">
-          {stagePipeline.map((item) => {
-            const active = trackerStageFilter === item.stage;
-            const barClass =
-              item.tone === 'teal'
-                ? 'bg-teal-500'
-                : item.tone === 'cyan'
-                  ? 'bg-cyan-500'
-                  : item.tone === 'indigo'
-                    ? 'bg-indigo-500'
-                    : item.tone === 'amber'
-                      ? 'bg-amber-500'
-                      : item.tone === 'blue'
-                        ? 'bg-blue-500'
-                        : item.tone === 'rose'
-                          ? 'bg-rose-500'
-                          : 'bg-slate-400';
-
-            return (
-              <button
-                key={item.stage}
-                type="button"
-                onClick={() =>
-                  setTrackerStageFilter((prev) => (prev === item.stage ? 'ALL' : item.stage))
-                }
-                className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
-                  active
-                    ? 'border-blue-600 bg-blue-50/80 dark:border-blue-500 dark:bg-blue-950/50'
-                    : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:bg-slate-800/60'
-                }`}
-              >
-                <div className="text-[11px] font-semibold leading-snug text-slate-800 dark:text-slate-100">
-                  {item.shortLabel}
-                </div>
-                <div className="mt-2 flex items-baseline justify-between gap-1 font-mono-num">
-                  <span className="text-lg font-bold text-slate-900 dark:text-white">
-                    {item.count}
-                  </span>
-                  <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                    {formatPercent(item.sharePct)}
-                  </span>
-                </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                  <div
-                    className={`h-full rounded-full ${barClass}`}
-                    style={{ width: `${item.count > 0 ? Math.max(8, item.sharePct) : 0}%` }}
-                  />
-                </div>
-                <div className="mt-1.5 truncate font-mono-num text-[10px] text-slate-600 dark:text-slate-300">
-                  ฿{formatCompactTHB(item.planned)}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Search & Active Filter Reset Bar */}
-        <div className="no-print mt-4 flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative w-full sm:max-w-xs">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-300" />
-            <input
-              type="text"
-              value={trackerSearch}
-              onChange={(e) => setTrackerSearch(e.target.value)}
-              placeholder="ค้นหารายโครงการ, หน่วยงาน, ข้อสั่งการ..."
-              className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-            <span>
-              แสดง{' '}
-              <strong className="font-mono-num text-slate-900 dark:text-white">
-                {trackedProjects.length}
-              </strong>{' '}
-              โครงการ
-            </span>
-            {(trackerStageFilter !== 'ALL' || trackerRiskFilter !== 'ALL' || trackerSearch) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTrackerStageFilter('ALL');
-                  setTrackerRiskFilter('ALL');
-                  setTrackerSearch('');
-                }}
-                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                ล้างตัวกรอง
-              </button>
-            )}
-            {onOpenTrackingView && (
-              <button
-                type="button"
-                onClick={onOpenTrackingView}
-                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/80 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
-              >
-                ดูแบบแยกหมวดหมู่เต็มจอ
-                <ArrowRight className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Detailed Project Tracker Table */}
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
-                <th className="px-3 py-3 whitespace-nowrap">ที่ / ไตรมาส</th>
-                <th className="px-3 py-3">โครงการ / หน่วยงาน / สถานที่</th>
-                <th className="px-3 py-3 min-w-[220px]">ขั้นตอนติดตาม &amp; ความก้าวหน้า (%)</th>
-                <th className="px-3 py-3 min-w-[165px]">ความเร่งด่วน &amp; ขออนุมัติ</th>
-                <th className="px-3 py-3 text-right whitespace-nowrap">งบแผน / เบิกจ่าย (฿)</th>
-                <th className="px-3 py-3 min-w-[210px]">ข้อสั่งการผู้บริหาร / แก้ไข</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {trackedProjects.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={6}
-                    className="px-3 py-8 text-center text-slate-500 dark:text-slate-400"
+            <div className="space-y-2">
+              {statusBreakdown.map((item) => {
+                const IconComp = item.icon;
+                const isActive = trackerStatusFilter === item.status;
+                return (
+                  <button
+                    key={item.status}
+                    type="button"
+                    onClick={() =>
+                      setTrackerStatusFilter((prev) =>
+                        prev === item.status ? 'ALL' : item.status
+                      )
+                    }
+                    className={`block w-full rounded-lg border p-2.5 text-left transition-colors ${
+                      isActive
+                        ? 'border-teal-600 bg-teal-50/75 ring-1 ring-teal-500/30 dark:border-teal-500 dark:bg-teal-950/40'
+                        : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:bg-slate-800/60'
+                    }`}
                   >
-                    ไม่พบโครงการที่ตรงกับเงื่อนไขการติดตามในมุมมองนี้
-                  </td>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`inline-flex items-center gap-1.5 font-semibold ${item.textClass}`}
+                      >
+                        <IconComp className="h-3.5 w-3.5 shrink-0" />
+                        {item.status}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono-num text-slate-700 dark:text-slate-200">
+                        <strong>{item.count}</strong> ({formatPercent(item.sharePct)})
+                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${item.barClass}`}
+                        style={{ width: `${item.count > 0 ? Math.max(3, item.sharePct) : 0}%` }}
+                      />
+                    </div>
+                    <div className="mt-1 flex items-center justify-between font-mono-num text-[11px] text-slate-600 dark:text-slate-300">
+                      <span>งบประมาณ ฿{formatCompactTHB(item.amount)}</span>
+                      <span className="text-[10px] text-teal-700 dark:text-teal-300">
+                        {isActive ? 'กำลังกรองสถานะนี้' : 'คลิกดูรายการ'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Right: Detailed 7-Stage Executive Tracking Pipeline */}
+          <div className="p-5 lg:col-span-8">
+            <div className="flex flex-col gap-3 pb-4 xl:flex-row xl:items-center xl:justify-between">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300">
+                  <Activity className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 sm:text-base dark:text-white">
+                    สถานะการติดตามโครงการอย่างละเอียดสำหรับผู้บริหาร (7 ระยะ · ความคืบหน้า &amp; ความเร่งด่วน)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                    {trackerStatusFilter !== 'ALL'
+                      ? `เชื่อมโยงเฉพาะสถานะ "${trackerStatusFilter}" (${riskCounts.total} รายการ) · `
+                      : ''}
+                    คลิกแต่ละช่องเพื่อเจาะดูรายละเอียดเชิงลึกรายโครงการและอัปเดตสถานะได้ทันที
+                  </p>
+                </div>
+              </div>
+
+              <div className="no-print flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTrackerRiskFilter('ALL')}
+                  className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    trackerRiskFilter === 'ALL'
+                      ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  ทั้งหมด ({riskCounts.total})
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTrackerRiskFilter((v) =>
+                      v === 'เร่งด่วน/ล่าช้า' ? 'ALL' : 'เร่งด่วน/ล่าช้า'
+                    )
+                  }
+                  className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    trackerRiskFilter === 'เร่งด่วน/ล่าช้า'
+                      ? 'border-rose-600 bg-rose-600 text-white'
+                      : 'border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300'
+                  }`}
+                >
+                  เร่งด่วน/ล่าช้า ({riskCounts.counts['เร่งด่วน/ล่าช้า']})
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTrackerRiskFilter((v) => (v === 'เฝ้าระวัง' ? 'ALL' : 'เฝ้าระวัง'))
+                  }
+                  className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    trackerRiskFilter === 'เฝ้าระวัง'
+                      ? 'border-amber-600 bg-amber-600 text-white'
+                      : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                  }`}
+                >
+                  เฝ้าระวัง ({riskCounts.counts['เฝ้าระวัง']})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrackerRiskFilter((v) => (v === 'ปกติ' ? 'ALL' : 'ปกติ'))}
+                  className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    trackerRiskFilter === 'ปกติ'
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300'
+                  }`}
+                >
+                  ปกติ ({riskCounts.counts['ปกติ']})
+                </button>
+              </div>
+            </div>
+
+            {/* 7-Stage Pipeline Grid */}
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-7">
+              {stagePipeline.map((item) => {
+                const active = trackerStageFilter === item.stage;
+                const barClass =
+                  item.tone === 'teal'
+                    ? 'bg-teal-500'
+                    : item.tone === 'cyan'
+                      ? 'bg-cyan-500'
+                      : item.tone === 'indigo'
+                        ? 'bg-indigo-500'
+                        : item.tone === 'amber'
+                          ? 'bg-amber-500'
+                          : item.tone === 'blue'
+                            ? 'bg-blue-500'
+                            : item.tone === 'rose'
+                              ? 'bg-rose-500'
+                              : 'bg-slate-400';
+
+                return (
+                  <button
+                    key={item.stage}
+                    type="button"
+                    onClick={() => {
+                      setTrackerStageFilter((prev) => (prev === item.stage ? 'ALL' : item.stage));
+                      document
+                        .getElementById('executive-tracker-table')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }}
+                    className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
+                      active
+                        ? 'border-blue-600 bg-blue-50/80 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/50'
+                        : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="text-[11px] font-semibold leading-snug text-slate-800 dark:text-slate-100">
+                      {item.shortLabel}
+                    </div>
+                    <div className="mt-2 flex items-baseline justify-between gap-1 font-mono-num">
+                      <span className="text-lg font-bold text-slate-900 dark:text-white">
+                        {item.count}
+                      </span>
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {formatPercent(item.sharePct)}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                      <div
+                        className={`h-full rounded-full ${barClass}`}
+                        style={{ width: `${item.count > 0 ? Math.max(8, item.sharePct) : 0}%` }}
+                      />
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-1 font-mono-num text-[10px] text-slate-600 dark:text-slate-300">
+                      <span className="truncate">฿{formatCompactTHB(item.planned)}</span>
+                      <span className="shrink-0 text-blue-700 dark:text-blue-300">
+                        {active ? 'เลือกอยู่' : 'เจาะดู'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Linked Deep-Dive Project Table */}
+        <div id="executive-tracker-table" className="p-5">
+          {/* Search & Active Filter Reset Bar */}
+          <div className="no-print flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500 dark:text-slate-300" />
+              <input
+                type="text"
+                value={trackerSearch}
+                onChange={(e) => setTrackerSearch(e.target.value)}
+                placeholder="ค้นหารายโครงการ, หน่วยงาน, ประเด็นสำคัญ..."
+                className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <span>
+                แสดง{' '}
+                <strong className="font-mono-num text-slate-900 dark:text-white">
+                  {trackedProjects.length}
+                </strong>{' '}
+                โครงการ
+              </span>
+              {trackerStatusFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setTrackerStatusFilter('ALL')}
+                  className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
+                >
+                  สถานะ: {trackerStatusFilter}
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+              {trackerStageFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setTrackerStageFilter('ALL')}
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
+                >
+                  ระยะ: {trackerStageFilter}
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+              {(trackerStatusFilter !== 'ALL' ||
+                trackerStageFilter !== 'ALL' ||
+                trackerRiskFilter !== 'ALL' ||
+                trackerSearch) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackerStatusFilter('ALL');
+                    setTrackerStageFilter('ALL');
+                    setTrackerRiskFilter('ALL');
+                    setTrackerSearch('');
+                  }}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  ล้างตัวกรองทั้งหมด
+                </button>
+              )}
+              {onOpenTrackingView && (
+                <button
+                  type="button"
+                  onClick={onOpenTrackingView}
+                  className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/80 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
+                >
+                  ดูแบบแยกหมวดหมู่เต็มจอ
+                  <ArrowRight className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Detailed Project Tracker Table */}
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
+                  <th className="px-3 py-3 whitespace-nowrap">ที่ / ไตรมาส</th>
+                  <th className="px-3 py-3">โครงการ / หน่วยงาน / รายละเอียดเชิงลึก</th>
+                  <th className="px-3 py-3 min-w-[220px]">ขั้นตอนติดตาม ความก้าวหน้า</th>
+                  <th className="px-3 py-3 min-w-[165px]">ความเร่งด่วน &amp; สถานะปัจจุบัน</th>
+                  <th className="px-3 py-3 text-right whitespace-nowrap">งบแผน / เบิกจ่าย (฿)</th>
+                  <th className="px-3 py-3 min-w-[220px]">ข้อสั่งการผู้บริหาร / เชิงลึก</th>
                 </tr>
-              ) : (
-                trackedProjects.map(({ record: rec, tracking }) => {
-                  const noteVal =
-                    noteDrafts[rec.id] !== undefined
-                      ? noteDrafts[rec.id]
-                      : rec.executiveNote || '';
-
-                  return (
-                    <tr
-                      key={rec.id}
-                      className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {trackedProjects.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-3 py-8 text-center text-slate-500 dark:text-slate-400"
                     >
-                      <td className="px-3 py-3 align-top whitespace-nowrap font-mono-num">
-                        <div className="font-semibold text-slate-900 dark:text-white">
-                          {rec.itemNo || '-'}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                          {rec.targetQuarter ? `Q${rec.targetQuarter}` : formatThaiDate(rec.actionDate)}
-                        </div>
-                        {rec.receivedDate && (
-                          <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                            รับเรื่อง {rec.receivedDate}
-                          </div>
-                        )}
-                      </td>
+                      ไม่พบโครงการที่ตรงกับเงื่อนไขการติดตามในมุมมองนี้
+                    </td>
+                  </tr>
+                ) : (
+                  trackedProjects.map(({ record: rec, tracking }) => {
+                    const noteVal =
+                      noteDrafts[rec.id] !== undefined
+                        ? noteDrafts[rec.id]
+                        : rec.executiveNote || '';
 
-                      <td className="px-3 py-3 align-top max-w-[300px]">
-                        <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
-                          {rec.unitName}
-                        </div>
-                        {rec.parentTitle && (
-                          <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                            {rec.parentTitle}
+                    return (
+                      <tr
+                        key={rec.id}
+                        className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="px-3 py-3 align-top whitespace-nowrap font-mono-num">
+                          <div className="font-semibold text-slate-900 dark:text-white">
+                            {rec.itemNo || '-'}
                           </div>
-                        )}
-                        <div className="mt-0.5 font-semibold text-slate-900 leading-snug dark:text-white">
-                          {rec.title}
-                        </div>
-                        {(rec.venue || rec.targetGroup) && (
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                            {rec.venue && (
-                              <span className="inline-flex items-center gap-1">
-                                <MapPin className="h-3 w-3 shrink-0" />
-                                {rec.venue}
-                              </span>
-                            )}
-                            {rec.targetGroup && (
-                              <span className="inline-flex items-center gap-1">
-                                <Users className="h-3 w-3 shrink-0" />
-                                {rec.targetGroup}
-                              </span>
-                            )}
+                          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            {rec.targetQuarter ? `Q${rec.targetQuarter}` : formatThaiDate(rec.actionDate)}
                           </div>
-                        )}
-                        {rec.keyIssue && (
-                          <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
-                            ประเด็นสำคัญ: {rec.keyIssue}
-                          </div>
-                        )}
-                        {rec.nextStep && (
-                          <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                            ขั้นตอนต่อไป: {rec.nextStep}
-                          </div>
-                        )}
-                        {!rec.nextStep && rec.outcomeSummary && (
-                          <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
-                            ผล: {rec.outcomeSummary}
-                          </div>
-                        )}
-                      </td>
+                          {rec.receivedDate && (
+                            <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                              รับเรื่อง {rec.receivedDate}
+                            </div>
+                          )}
+                        </td>
 
-                      <td className="px-3 py-3 align-top">
-                        {onUpdateProjectTracking ? (
-                          <select
-                            aria-label={`เปลี่ยนขั้นตอนติดตาม ${rec.title}`}
-                            value={tracking.stage}
-                            onChange={(e) => {
-                              const nextStage = e.target.value as ProjectTrackingStage;
-                              const meta = PROJECT_TRACKING_STAGES.find(
-                                (s) => s.stage === nextStage
-                              );
-                              onUpdateProjectTracking(rec.id, {
-                                trackingStage: nextStage,
-                                progressPct: meta?.defaultPct ?? tracking.progressPct,
-                              });
-                            }}
-                            className="min-h-[32px] w-full rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        <td className="px-3 py-3 align-top max-w-[310px]">
+                          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                            {rec.unitName}
+                          </div>
+                          {rec.parentTitle && (
+                            <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                              {rec.parentTitle}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProjectId(rec.id)}
+                            className="mt-0.5 text-left font-semibold text-slate-900 leading-snug hover:text-blue-700 hover:underline dark:text-white dark:hover:text-blue-300"
                           >
-                            {PROJECT_TRACKING_STAGES.map((s) => (
-                              <option key={s.stage} value={s.stage}>
-                                {s.stage}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <div className="font-medium text-slate-900 dark:text-white">
-                            {tracking.stage}
-                          </div>
-                        )}
+                            {rec.title}
+                          </button>
+                          {(rec.venue || rec.targetGroup) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                              {rec.venue && (
+                                <span className="inline-flex items-center gap-1">
+                                  <MapPin className="h-3 w-3 shrink-0" />
+                                  {rec.venue}
+                                </span>
+                              )}
+                              {rec.targetGroup && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Users className="h-3 w-3 shrink-0" />
+                                  {rec.targetGroup}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {rec.keyIssue && (
+                            <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                              ประเด็นสำคัญ: {rec.keyIssue}
+                            </div>
+                          )}
+                          {rec.nextStep && (
+                            <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                              ขั้นตอนต่อไป: {rec.nextStep}
+                            </div>
+                          )}
+                          {!rec.nextStep && rec.outcomeSummary && (
+                            <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
+                              ผล: {rec.outcomeSummary}
+                            </div>
+                          )}
+                        </td>
 
-                        <div className="mt-2 flex items-center gap-2">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
+                        <td className="px-3 py-3 align-top">
+                          {onUpdateProjectTracking ? (
+                            <select
+                              aria-label={`ขั้นตอนติดตาม ความก้าวหน้า ${rec.title}`}
+                              value={tracking.stage}
+                              onChange={(e) => {
+                                const nextStage = e.target.value as ProjectTrackingStage;
+                                const meta = PROJECT_TRACKING_STAGES.find(
+                                  (s) => s.stage === nextStage
+                                );
+                                onUpdateProjectTracking(rec.id, {
+                                  trackingStage: nextStage,
+                                  progressPct: meta?.defaultPct ?? tracking.progressPct,
+                                });
+                              }}
+                              className="min-h-[32px] w-full rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                            >
+                              {PROJECT_TRACKING_STAGES.map((s) => (
+                                <option key={s.stage} value={s.stage}>
+                                  {s.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <div className="font-medium text-slate-900 dark:text-white">
+                              {PROJECT_TRACKING_STAGES.find((s) => s.stage === tracking.stage)
+                                ?.shortLabel || tracking.stage}
+                            </div>
+                          )}
+
+                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                             <div
                               className={`h-full rounded-full transition-all ${
                                 tracking.progressPct >= 100
@@ -1560,130 +1584,110 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                               style={{ width: `${tracking.progressPct}%` }}
                             />
                           </div>
+                        </td>
+
+                        <td className="px-3 py-3 align-top">
                           {onUpdateProjectTracking ? (
                             <select
-                              aria-label={`ความคืบหน้า ${rec.title}`}
-                              value={tracking.progressPct}
+                              aria-label={`ระดับความเร่งด่วน ${rec.title}`}
+                              value={tracking.riskLevel}
                               onChange={(e) =>
                                 onUpdateProjectTracking(rec.id, {
-                                  progressPct: Number(e.target.value),
+                                  riskLevel: e.target.value as ProjectRiskLevel,
                                 })
                               }
-                              className="rounded border border-slate-200 bg-white px-1 py-0.5 font-mono-num text-[11px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                              className={`min-h-[32px] w-full rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
+                                tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
+                                  ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                                  : tracking.riskLevel === 'เฝ้าระวัง'
+                                    ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              }`}
                             >
-                              {[0, 10, 20, 25, 35, 50, 55, 70, 80, 90, 100].map((pct) => (
-                                <option key={pct} value={pct}>
-                                  {pct}%
+                              {PROJECT_RISK_LEVELS.map((lvl) => (
+                                <option key={lvl} value={lvl}>
+                                  {lvl}
                                 </option>
                               ))}
-                              {![0, 10, 20, 25, 35, 50, 55, 70, 80, 90, 100].includes(
-                                tracking.progressPct
-                              ) && (
-                                <option value={tracking.progressPct}>
-                                  {tracking.progressPct}%
-                                </option>
-                              )}
                             </select>
                           ) : (
-                            <span className="font-mono-num text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                              {tracking.progressPct}%
-                            </span>
+                            <span className="font-semibold">{tracking.riskLevel}</span>
                           )}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-3 align-top">
-                        {onUpdateProjectTracking ? (
-                          <select
-                            aria-label={`ระดับความเร่งด่วน ${rec.title}`}
-                            value={tracking.riskLevel}
-                            onChange={(e) =>
-                              onUpdateProjectTracking(rec.id, {
-                                riskLevel: e.target.value as ProjectRiskLevel,
-                              })
-                            }
-                            className={`min-h-[32px] w-full rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
-                              tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
-                                ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
-                                : tracking.riskLevel === 'เฝ้าระวัง'
-                                  ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                                  : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                            }`}
-                          >
-                            {PROJECT_RISK_LEVELS.map((lvl) => (
-                              <option key={lvl} value={lvl}>
-                                {lvl}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span className="font-semibold">{tracking.riskLevel}</span>
-                        )}
-                        <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
-                          สถานะ: {rec.approvalStatus || '-'}
-                        </div>
-                        {(rec.receivedDate || rec.sentFromPlanDate || rec.scheduleText) && (
-                          <div className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-300">
-                            {rec.receivedDate
-                              ? `รับเรื่อง ${rec.receivedDate}`
-                              : rec.sentFromPlanDate
-                                ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}`
-                                : ''}
-                            {!rec.receivedDate && rec.sentFromPlanDate && rec.scheduleText ? ' · ' : ''}
-                            {!rec.receivedDate && rec.scheduleText ? rec.scheduleText : ''}
+                          <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                            สถานะ: {rec.approvalStatus || '-'}
                           </div>
-                        )}
-                      </td>
-
-                      <td className="px-3 py-3 align-top text-right whitespace-nowrap font-mono-num">
-                        <div className="font-semibold text-blue-700 dark:text-blue-300">
-                          {formatCurrencyTHB(rec.plannedAmount || rec.disbursedAmount, true)}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-300">
-                          เบิก {formatCurrencyTHB(rec.disbursedAmount, true)}
-                        </div>
-                      </td>
-
-                      <td className="px-3 py-3 align-top">
-                        <div className="flex items-start gap-1.5">
-                          {onUpdateProjectTracking ? (
-                            <input
-                              type="text"
-                              value={noteVal}
-                              onChange={(e) =>
-                                setNoteDrafts((prev) => ({
-                                  ...prev,
-                                  [rec.id]: e.target.value,
-                                }))
-                              }
-                              onBlur={() => {
-                                if (noteVal !== (rec.executiveNote || '')) {
-                                  onUpdateProjectTracking(rec.id, {
-                                    executiveNote: noteVal.trim(),
-                                  });
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.currentTarget.blur();
-                                }
-                              }}
-                              placeholder="บันทึกข้อสั่งการผู้บริหาร..."
-                              className="min-h-[32px] flex-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-                            />
-                          ) : (
-                            <span className="text-[11px] text-slate-700 dark:text-slate-200">
-                              {rec.executiveNote || '-'}
-                            </span>
+                          {(rec.receivedDate || rec.sentFromPlanDate || rec.scheduleText) && (
+                            <div className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                              {rec.receivedDate
+                                ? `รับเรื่อง ${rec.receivedDate}`
+                                : rec.sentFromPlanDate
+                                  ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}`
+                                  : ''}
+                              {!rec.receivedDate && rec.sentFromPlanDate && rec.scheduleText ? ' · ' : ''}
+                              {!rec.receivedDate && rec.scheduleText ? rec.scheduleText : ''}
+                            </div>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+
+                        <td className="px-3 py-3 align-top text-right whitespace-nowrap font-mono-num">
+                          <div className="font-semibold text-blue-700 dark:text-blue-300">
+                            {formatCurrencyTHB(rec.plannedAmount || rec.disbursedAmount, true)}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-300">
+                            เบิก {formatCurrencyTHB(rec.disbursedAmount, true)}
+                          </div>
+                        </td>
+
+                        <td className="px-3 py-3 align-top">
+                          <div className="flex items-start gap-1.5">
+                            {onUpdateProjectTracking ? (
+                              <input
+                                type="text"
+                                value={noteVal}
+                                onChange={(e) =>
+                                  setNoteDrafts((prev) => ({
+                                    ...prev,
+                                    [rec.id]: e.target.value,
+                                  }))
+                                }
+                                onBlur={() => {
+                                  if (noteVal !== (rec.executiveNote || '')) {
+                                    onUpdateProjectTracking(rec.id, {
+                                      executiveNote: noteVal.trim(),
+                                    });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                placeholder="บันทึกข้อสั่งการผู้บริหาร..."
+                                className="min-h-[32px] flex-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
+                              />
+                            ) : (
+                              <span className="flex-1 text-[11px] text-slate-700 dark:text-slate-200">
+                                {rec.executiveNote || '-'}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProjectId(rec.id)}
+                              title="ดูรายละเอียดเชิงลึก"
+                              className="no-print inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              เชิงลึก
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -1745,10 +1749,10 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
           )}
         </div>
 
-        {/* Right: Top Pending / In-Progress Items */}
+        {/* Right: Top Pending / In-Progress Projects */}
         <div className="p-5 lg:col-span-7">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-            รายการมูลค่าสูงที่อยู่ระหว่างดำเนินการ / รอติดตาม (Top 5)
+            โครงการที่มีงบประมาณสูงสุดที่อยู่ระหว่างดำเนินการ / รอติดตาม (Top 5)
           </h3>
 
           {priorityProjects.length === 0 ? (
@@ -1758,9 +1762,11 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
           ) : (
             <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
               {priorityProjects.map((item) => (
-                <div
+                <button
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                  type="button"
+                  onClick={() => setSelectedProjectId(item.id)}
+                  className="flex w-full flex-wrap items-center justify-between gap-2 rounded-md px-2 py-2.5 text-left text-xs transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-semibold text-slate-900 dark:text-white">
@@ -1785,15 +1791,304 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                       </span>
                     </div>
                   </div>
-                  <div className="text-right font-mono-num font-bold text-slate-900 dark:text-white shrink-0">
-                    ฿{formatCurrencyTHB(item.amount, true)}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-right font-mono-num font-bold text-slate-900 dark:text-white">
+                      ฿{formatCurrencyTHB(item.amount, true)}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}
         </div>
       </div>
+
+      {/* Deep-Dive Project Detail Modal */}
+      {selectedProjectRecord && (
+        <div
+          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="deep-dive-project-title"
+          onClick={() => setSelectedProjectId(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const rec = selectedProjectRecord;
+              const tracking = resolveTrackingDetails(rec);
+              const stageMeta = PROJECT_TRACKING_STAGES.find((s) => s.stage === tracking.stage);
+              const remaining = Math.max(0, (rec.plannedAmount || 0) - (rec.disbursedAmount || 0));
+              const noteVal =
+                noteDrafts[rec.id] !== undefined ? noteDrafts[rec.id] : rec.executiveNote || '';
+
+              return (
+                <>
+                  <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
+                        <span>{rec.unitName}</span>
+                        {rec.itemNo && (
+                          <span className="font-mono-num text-slate-600 dark:text-slate-300">
+                            · ที่ {rec.itemNo}
+                          </span>
+                        )}
+                        {rec.targetQuarter && (
+                          <span className="font-mono-num text-slate-600 dark:text-slate-300">
+                            · ไตรมาส {rec.targetQuarter}
+                          </span>
+                        )}
+                      </div>
+                      <h4
+                        id="deep-dive-project-title"
+                        className="mt-1 text-base font-bold text-slate-900 leading-snug dark:text-white"
+                      >
+                        {rec.title}
+                      </h4>
+                      {rec.parentTitle && (
+                        <p className="mt-0.5 text-xs text-indigo-700 dark:text-indigo-300">
+                          {rec.parentTitle}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProjectId(null)}
+                      aria-label="ปิดรายละเอียดเชิงลึก"
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-4 p-5 text-xs">
+                    {/* Financial Summary Strip */}
+                    <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+                      <div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">งบประมาณแผน</div>
+                        <div className="mt-1 font-mono-num text-sm font-bold text-blue-700 dark:text-blue-300">
+                          ฿{formatCurrencyTHB(rec.plannedAmount, true)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">เบิกจ่าย</div>
+                        <div className="mt-1 font-mono-num text-sm font-bold text-rose-600 dark:text-rose-300">
+                          ฿{formatCurrencyTHB(rec.disbursedAmount, true)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">คงเหลือ</div>
+                        <div className="mt-1 font-mono-num text-sm font-bold text-emerald-700 dark:text-emerald-300">
+                          ฿{formatCurrencyTHB(remaining, true)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Structured S01 & Operational Metadata */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          สถานะการดำเนินงาน
+                        </div>
+                        <div className="mt-1 font-semibold text-slate-900 dark:text-white">
+                          {rec.status}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          สถานะปัจจุบัน (ขออนุมัติ)
+                        </div>
+                        <div className="mt-1 font-semibold text-slate-900 dark:text-white">
+                          {rec.approvalStatus || '-'}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          <Calendar className="h-3.5 w-3.5" />
+                          วันที่รับเรื่อง / กำหนดการ
+                        </div>
+                        <div className="mt-1 font-medium text-slate-900 dark:text-white">
+                          {rec.receivedDate || rec.scheduleText || formatThaiDate(rec.actionDate)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          หมวดงบ / ผลผลิต
+                        </div>
+                        <div className="mt-1 font-medium text-slate-900 dark:text-white">
+                          {rec.budgetSection || rec.category}
+                          {rec.outputName ? ` · ${rec.outputName}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    {(rec.keyIssue || rec.nextStep || rec.outcomeSummary) && (
+                      <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 dark:border-slate-800 dark:bg-slate-950/40">
+                        {rec.keyIssue && (
+                          <div>
+                            <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                              ประเด็นสำคัญ
+                            </div>
+                            <p className="mt-0.5 text-slate-800 dark:text-slate-200">
+                              {rec.keyIssue}
+                            </p>
+                          </div>
+                        )}
+                        {rec.nextStep && (
+                          <div>
+                            <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                              ขั้นตอนต่อไป
+                            </div>
+                            <p className="mt-0.5 text-slate-800 dark:text-slate-200">
+                              {rec.nextStep}
+                            </p>
+                          </div>
+                        )}
+                        {rec.outcomeSummary && (
+                          <div>
+                            <div className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                              สรุปผลลัพธ์ / หมายเหตุ
+                            </div>
+                            <p className="mt-0.5 text-slate-800 dark:text-slate-200">
+                              {rec.outcomeSummary}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Interactive Stage, Risk & Executive Note */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          ขั้นตอนติดตาม ความก้าวหน้า
+                        </label>
+                        {onUpdateProjectTracking ? (
+                          <select
+                            value={tracking.stage}
+                            onChange={(e) => {
+                              const nextStage = e.target.value as ProjectTrackingStage;
+                              const meta = PROJECT_TRACKING_STAGES.find(
+                                (s) => s.stage === nextStage
+                              );
+                              onUpdateProjectTracking(rec.id, {
+                                trackingStage: nextStage,
+                                progressPct: meta?.defaultPct ?? tracking.progressPct,
+                              });
+                            }}
+                            className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                          >
+                            {PROJECT_TRACKING_STAGES.map((s) => (
+                              <option key={s.stage} value={s.stage}>
+                                {s.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="rounded-lg border border-slate-200 px-3 py-2 font-medium text-slate-900 dark:border-slate-800 dark:text-white">
+                            {stageMeta?.shortLabel || tracking.stage}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                          ระดับความเร่งด่วน
+                        </label>
+                        {onUpdateProjectTracking ? (
+                          <select
+                            value={tracking.riskLevel}
+                            onChange={(e) =>
+                              onUpdateProjectTracking(rec.id, {
+                                riskLevel: e.target.value as ProjectRiskLevel,
+                              })
+                            }
+                            className="min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                          >
+                            {PROJECT_RISK_LEVELS.map((lvl) => (
+                              <option key={lvl} value={lvl}>
+                                {lvl}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="rounded-lg border border-slate-200 px-3 py-2 font-medium text-slate-900 dark:border-slate-800 dark:text-white">
+                            {tracking.riskLevel}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        ข้อสั่งการผู้บริหาร
+                      </label>
+                      {onUpdateProjectTracking ? (
+                        <textarea
+                          rows={2}
+                          value={noteVal}
+                          onChange={(e) =>
+                            setNoteDrafts((prev) => ({
+                              ...prev,
+                              [rec.id]: e.target.value,
+                            }))
+                          }
+                          onBlur={() => {
+                            if (noteVal !== (rec.executiveNote || '')) {
+                              onUpdateProjectTracking(rec.id, {
+                                executiveNote: noteVal.trim(),
+                              });
+                            }
+                          }}
+                          placeholder="บันทึกข้อสั่งการหรือแนวทางติดตามเพิ่มเติม..."
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
+                        />
+                      ) : (
+                        <div className="rounded-lg border border-slate-200 px-3 py-2 text-slate-700 dark:border-slate-800 dark:text-slate-200">
+                          {rec.executiveNote || '-'}
+                        </div>
+                      )}
+                    </div>
+
+                    {rec.documentRef && (
+                      <div className="pt-1">
+                        {/^https?:\/\//i.test(rec.documentRef) ? (
+                          <a
+                            href={rec.documentRef}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline dark:text-blue-300"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            เปิดเอกสารอ้างอิงโครงการ
+                          </a>
+                        ) : (
+                          <div className="text-xs text-slate-600 dark:text-slate-300">
+                            เอกสารอ้างอิง: <span className="font-medium text-slate-900 dark:text-white">{rec.documentRef}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProjectId(null)}
+                      className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100"
+                    >
+                      ปิดหน้าต่าง
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </section>
   );
 };

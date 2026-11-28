@@ -9,12 +9,10 @@ import {
   Download,
   FileSpreadsheet,
   Filter,
-  Info,
   Moon,
   Radio,
   Receipt,
   RefreshCw,
-  Save,
   Sun,
   TrendingUp,
   Upload,
@@ -53,7 +51,6 @@ import {
   formatCurrencyTHB,
   formatPercent,
   formatThaiDateTime,
-  generateId,
   matchesQuarterFilter,
 } from './utils/formatters';
 import { buildStarterTemplate2570 } from './utils/starterTemplate';
@@ -156,11 +153,8 @@ export default function App() {
     initialState?.hasUnsyncedChanges || false
   );
 
-  // Ceiling Input
-  const [ceilingInput, setCeilingInput] = useState<string>('');
-  const [logoLoadError, setLogoLoadError] = useState(false);
-
   // Login-Free Google Sheet ID & Real-Time Sync State
+  const [logoLoadError, setLogoLoadError] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -715,64 +709,6 @@ export default function App() {
     };
   }, [yearCeilings, filteredRecords]);
 
-  // Sync ceilingInput with existing base ceiling when year changes
-  useEffect(() => {
-    const base = ceilings.find(
-      (c) =>
-        c.fiscalYear === selectedYear &&
-        c.unitId === (selectedUnitId === 'ALL' ? 'ALL' : selectedUnitId)
-    );
-    setCeilingInput(base && base.allocatedAmount > 0 ? String(base.allocatedAmount) : '');
-  }, [selectedYear, selectedUnitId, ceilings]);
-
-  const handleSaveCeiling = (e: React.FormEvent) => {
-    e.preventDefault();
-    const parsed = parseFloat(ceilingInput.replace(/,/g, ''));
-    if (Number.isNaN(parsed) || parsed < 0) {
-      showNotice('error', 'กรุณาระบุวงเงินงบประมาณที่ถูกต้อง');
-      return;
-    }
-
-    const targetUnitId = selectedUnitId === 'ALL' ? 'ALL' : selectedUnitId;
-    const unitObj = units.find((u) => u.id === targetUnitId);
-    const targetUnitName = unitObj ? unitObj.name : 'กรอบงบประมาณตั้งต้นรวม';
-    const now = new Date().toISOString();
-
-    const existing = ceilings.find(
-      (c) => c.fiscalYear === selectedYear && c.unitId === targetUnitId
-    );
-
-    if (existing) {
-      setCeilings((prev) =>
-        prev.map((c) =>
-          c.id === existing.id
-            ? { ...c, allocatedAmount: parsed, updatedAt: now }
-            : c
-        )
-      );
-    } else {
-      setCeilings((prev) => [
-        {
-          id: generateId('ceil'),
-          fiscalYear: selectedYear,
-          unitId: targetUnitId,
-          unitName: targetUnitName,
-          category: 'กรอบงบประมาณตั้งต้น',
-          allocatedAmount: parsed,
-          note: `กรอบงบประมาณปี พ.ศ. ${selectedYear}`,
-          updatedAt: now,
-        },
-        ...prev,
-      ]);
-    }
-
-    setHasUnsyncedChanges(true);
-    showNotice(
-      'success',
-      `บันทึกกรอบงบประมาณปี พ.ศ. ${selectedYear} (${formatCurrencyTHB(parsed, true)} บาท) เรียบร้อย`
-    );
-  };
-
   const handleUpdateProjectTracking = (
     recordId: string,
     patch: {
@@ -793,16 +729,16 @@ export default function App() {
         let nextType = r.recordType;
 
         if (patch.trackingStage) {
-          if (patch.trackingStage === 'ดำเนินการและเบิกจ่ายเสร็จสิ้น') {
+          if (patch.trackingStage === 'เสร็จสมบูรณ์') {
             nextStatus = 'ดำเนินการเรียบร้อยแล้ว';
             nextCompleted = true;
             nextDisbursed = r.disbursedAmount || r.plannedAmount;
             nextType = 'เบิกจ่ายจริง';
-          } else if (patch.trackingStage === 'ชะลอ / ยกเลิก') {
+          } else if (patch.trackingStage === 'ชะลอ/ยกเลิก') {
             nextStatus = 'ชะลอ/ยกเลิก';
             nextCompleted = false;
-          } else if (patch.trackingStage === 'ยังไม่เริ่ม / รอจัดทำโครงการ') {
-            nextStatus = 'วางแผน / รอดำเนินการ';
+          } else if (patch.trackingStage === 'กลุ่มงานรับคืน/แก้ไข') {
+            nextStatus = 'อยู่ระหว่างดำเนินการ';
             nextCompleted = false;
           } else {
             nextStatus = 'อยู่ระหว่างดำเนินการ';
@@ -911,8 +847,8 @@ export default function App() {
     const nextDisbursed = nextDone ? rec.plannedAmount || rec.disbursedAmount : 0;
     const nextType = nextDone ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ';
     const nextStage: ProjectTrackingStage = nextDone
-      ? 'ดำเนินการและเบิกจ่ายเสร็จสิ้น'
-      : 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
+      ? 'เสร็จสมบูรณ์'
+      : 'อยู่ระหว่างดำเนินโครงการ';
     const nextPct = nextDone ? 100 : 80;
     const now = new Date().toISOString();
 
@@ -1317,7 +1253,7 @@ export default function App() {
               <div className="rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 p-5 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="text-xs font-medium text-rose-100">เบิกจ่ายงบประมาณแล้ว</div>
+                    <div className="text-xs font-medium text-rose-100">เบิกจ่าย</div>
                     <div className="mt-2 font-mono-num text-2xl font-bold tracking-tight sm:text-3xl">
                       ฿{formatCurrencyTHB(summary.totalDisbursed, true)}
                     </div>
@@ -1334,7 +1270,7 @@ export default function App() {
               <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-5 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="text-xs font-medium text-emerald-100">งบประมาณคงเหลือ</div>
+                    <div className="text-xs font-medium text-emerald-100">คงเหลือ</div>
                     <div className="mt-2 font-mono-num text-2xl font-bold tracking-tight sm:text-3xl">
                       ฿{formatCurrencyTHB(summary.remainingBudget, true)}
                     </div>
@@ -1349,95 +1285,7 @@ export default function App() {
               </div>
             </section>
 
-            {/* Budget Ceiling Input & Progress Bar Card */}
-            <section className="no-print rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-center">
-                <form onSubmit={handleSaveCeiling} className="space-y-2.5 lg:col-span-5">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-                      <Coins className="h-4 w-4" />
-                    </div>
-                    <h2 className="text-sm font-semibold text-slate-900 sm:text-base dark:text-white">
-                      กำหนดกรอบงบประมาณ พ.ศ. {selectedYear}
-                    </h2>
-                  </div>
-
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <div className="relative flex-1">
-                      <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono-num text-sm text-slate-500 dark:text-slate-300">
-                        ฿
-                      </span>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={ceilingInput}
-                        onChange={(e) => setCeilingInput(e.target.value)}
-                        placeholder="ระบุวงเงินงบประมาณตั้งต้น..."
-                        className="min-h-[40px] w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 font-mono-num text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0 sm:text-sm"
-                    >
-                      <Save className="h-4 w-4" />
-                      บันทึกกรอบ
-                    </button>
-                  </div>
-                </form>
-
-                <div className="space-y-2.5 border-t border-slate-100 pt-4 lg:col-span-7 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 dark:border-slate-800">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs sm:text-sm">
-                    <div>
-                      <span className="text-slate-600 dark:text-slate-300">งบประมาณรวมทั้งหมด: </span>
-                      <strong className="font-mono-num text-indigo-700 dark:text-indigo-300">
-                        ฿{formatCurrencyTHB(summary.totalBudget, true)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-600 dark:text-slate-300">
-                        เบิกจ่ายสะสม (ช่วงที่เลือก):{' '}
-                      </span>
-                      <strong className="font-mono-num text-slate-900 dark:text-white">
-                        ฿{formatCurrencyTHB(summary.totalDisbursed, true)}
-                      </strong>
-                    </div>
-                  </div>
-
-                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                    <div
-                      className={`h-full rounded-full transition-all duration-300 ${
-                        summary.disbursementPct > 100
-                          ? 'bg-red-600'
-                          : summary.disbursementPct >= 80
-                            ? 'bg-amber-500'
-                            : 'bg-indigo-600'
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, summary.disbursementPct))}%` }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs dark:border-slate-800 dark:bg-slate-950">
-                    <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                      <Info className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-300" />
-                      <span>
-                        {summary.totalBudget <= 0
-                          ? `ยังไม่ได้กำหนดกรอบงบประมาณปี พ.ศ. ${selectedYear} (หรือนำเข้าไฟล์ / เชื่อม Google Sheet ID)`
-                          : summary.remainingBudget < 0
-                            ? 'คำเตือน: ยอดเบิกจ่ายสะสมเกินกรอบงบประมาณรวมแล้ว'
-                            : `คงเหลือกรอบงบประมาณให้เบิกจ่ายอีก ฿${formatCurrencyTHB(summary.remainingBudget, true)}`}
-                      </span>
-                    </div>
-                    <span className="font-mono-num font-semibold text-slate-800 shrink-0 dark:text-white">
-                      {formatPercent(summary.disbursementPct)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Full-Width 2-Column Charts */}
+            {/* Full-Width Chart */}
             <div className="no-print">
               <BudgetCharts
                 totalBudget={summary.totalBudget}
