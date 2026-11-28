@@ -1449,7 +1449,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                 <tr className="border-b border-slate-200 bg-slate-50/80 font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-200">
                   <th className="px-3 py-3 whitespace-nowrap">ที่ / ไตรมาส</th>
                   <th className="px-3 py-3">โครงการ / หน่วยงาน / รายละเอียดเชิงลึก</th>
-                  <th className="px-3 py-3 min-w-[220px]">ขั้นตอนติดตาม ความก้าวหน้า</th>
+                  <th className="px-3 py-3 min-w-[220px]">ขั้นตอนติดตาม/ความก้าวหน้า</th>
                   <th className="px-3 py-3 min-w-[165px]">ความเร่งด่วน &amp; สถานะปัจจุบัน</th>
                   <th className="px-3 py-3 text-right whitespace-nowrap">งบแผน / เบิกจ่าย (฿)</th>
                   <th className="px-3 py-3 min-w-[220px]">ข้อสั่งการผู้บริหาร / เชิงลึก</th>
@@ -1543,7 +1543,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         <td className="px-3 py-3 align-top">
                           {onUpdateProjectTracking ? (
                             <select
-                              aria-label={`ขั้นตอนติดตาม ความก้าวหน้า ${rec.title}`}
+                              aria-label={`ขั้นตอนติดตาม/ความก้าวหน้า ${rec.title}`}
                               value={tracking.stage}
                               onChange={(e) => {
                                 const nextStage = e.target.value as ProjectTrackingStage;
@@ -1569,21 +1569,6 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                                 ?.shortLabel || tracking.stage}
                             </div>
                           )}
-
-                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                            <div
-                              className={`h-full rounded-full transition-all ${
-                                tracking.progressPct >= 100
-                                  ? 'bg-teal-500'
-                                  : tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
-                                    ? 'bg-rose-500'
-                                    : tracking.riskLevel === 'เฝ้าระวัง'
-                                      ? 'bg-amber-500'
-                                      : 'bg-blue-600'
-                              }`}
-                              style={{ width: `${tracking.progressPct}%` }}
-                            />
-                          </div>
                         </td>
 
                         <td className="px-3 py-3 align-top">
@@ -1964,7 +1949,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                          ขั้นตอนติดตาม ความก้าวหน้า
+                          ขั้นตอนติดตาม/ความก้าวหน้า
                         </label>
                         {onUpdateProjectTracking ? (
                           <select

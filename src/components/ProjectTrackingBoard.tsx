@@ -691,7 +691,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                         <tr className="border-b border-slate-200 bg-white font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
                           <th className="px-3.5 py-2.5 whitespace-nowrap">ที่ / ไตรมาส</th>
                           <th className="px-3.5 py-2.5">โครงการ / กลุ่มงาน / สถานที่</th>
-                          <th className="px-3.5 py-2.5 min-w-[215px]">ขั้นตอนติดตาม ความก้าวหน้า</th>
+                          <th className="px-3.5 py-2.5 min-w-[215px]">ขั้นตอนติดตาม/ความก้าวหน้า</th>
                           <th className="px-3.5 py-2.5 min-w-[165px]">ความเร่งด่วน &amp; ขออนุมัติ</th>
                           <th className="px-3.5 py-2.5 text-right whitespace-nowrap">งบประมาณ / เบิกจ่าย</th>
                           <th className="px-3.5 py-2.5 min-w-[220px]">ข้อสั่งการผู้บริหาร &amp; สถานะ</th>
@@ -781,7 +781,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
 
                               <td className="px-3.5 py-3 align-top">
                                 <select
-                                  aria-label={`ขั้นตอนติดตาม ความก้าวหน้า ${rec.title}`}
+                                  aria-label={`ขั้นตอนติดตาม/ความก้าวหน้า ${rec.title}`}
                                   value={tracking.stage}
                                   onChange={(e) => {
                                     const nextStage = e.target.value as ProjectTrackingStage;
@@ -801,21 +801,6 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                     </option>
                                   ))}
                                 </select>
-
-                                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-                                  <div
-                                    className={`h-full rounded-full transition-all ${
-                                      tracking.progressPct >= 100
-                                        ? 'bg-teal-500'
-                                        : tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
-                                          ? 'bg-rose-500'
-                                          : tracking.riskLevel === 'เฝ้าระวัง'
-                                            ? 'bg-amber-500'
-                                            : 'bg-blue-600'
-                                    }`}
-                                    style={{ width: `${tracking.progressPct}%` }}
-                                  />
-                                </div>
                               </td>
 
                               <td className="px-3.5 py-3 align-top">
