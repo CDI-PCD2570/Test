@@ -11,6 +11,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Unlink,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -361,9 +362,10 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                   <button
                     type="button"
                     onClick={onDisconnectSheet}
-                    className="min-h-[36px] rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70"
                   >
-                    ตัดการเชื่อมต่อ
+                    <Unlink className="h-3.5 w-3.5" />
+                    ยกเลิกเชื่อม Google Sheet
                   </button>
                 </div>
               </div>

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Sun,
   TrendingUp,
+  Unlink,
   Upload,
   UploadCloud,
   Wallet,
@@ -159,6 +160,7 @@ export default function App() {
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [remoteUpdatePending, setRemoteUpdatePending] = useState(false);
+  const [systemRefreshKey, setSystemRefreshKey] = useState(0);
   const [connection, setConnection] = useState<SheetConnectionInfo | null>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_SHEET_META_KEY);
@@ -276,9 +278,26 @@ export default function App() {
     if (typeof BroadcastChannel !== 'undefined') {
       try {
         ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
-        ch.onmessage = (evt: MessageEvent<{ sender?: string; state?: PersistedAppState }>) => {
-          if (evt.data?.sender === tabIdRef.current || !evt.data?.state) return;
-          applyIncoming(evt.data.state);
+        ch.onmessage = (
+          evt: MessageEvent<{
+            sender?: string;
+            type?: 'sheet_disconnected';
+            state?: PersistedAppState;
+          }>
+        ) => {
+          if (evt.data?.sender === tabIdRef.current) return;
+          if (evt.data?.type === 'sheet_disconnected') {
+            setConnection(null);
+            setRemoteUpdatePending(false);
+            setSheetsModalOpen(false);
+            setIsSyncing(false);
+            setSelectedPeriod('ALL');
+            setSelectedUnitId('ALL');
+            setSystemRefreshKey((k) => k + 1);
+          }
+          if (evt.data?.state) {
+            applyIncoming(evt.data.state);
+          }
         };
       } catch {
         ch = null;
@@ -295,7 +314,13 @@ export default function App() {
         }
       } else if (e.key === STORAGE_SHEET_META_KEY) {
         try {
-          setConnection(e.newValue ? (JSON.parse(e.newValue) as SheetConnectionInfo) : null);
+          const nextConn = e.newValue ? (JSON.parse(e.newValue) as SheetConnectionInfo) : null;
+          setConnection(nextConn);
+          if (!nextConn) {
+            setRemoteUpdatePending(false);
+            setSheetsModalOpen(false);
+            setSystemRefreshKey((k) => k + 1);
+          }
         } catch {
           // ignore
         }
@@ -357,9 +382,10 @@ export default function App() {
         const hashChanged = !prevHash || prevHash !== result.remoteHash;
 
         if (opts.mode === 'background') {
+          if (!connectionRef.current) return;
           if (!hashChanged) {
             setConnection((prev) =>
-              prev ? { ...prev, lastSyncedAt: nextConnection.lastSyncedAt } : nextConnection
+              prev ? { ...prev, lastSyncedAt: nextConnection.lastSyncedAt } : null
             );
             return;
           }
@@ -625,17 +651,71 @@ export default function App() {
 
   const handleDisconnectSheet = () => {
     if (!connection) return;
+    const targetSheet = connection;
     setConfirmDialog({
       isOpen: true,
-      title: 'ยืนยันการตัดการเชื่อมต่อ Google Sheet ID?',
-      description: `ต้องการยกเลิกการซิงค์กับ "${connection.spreadsheetTitle}" หรือไม่ (ข้อมูลทั้งหมดในเครื่องยังคงอยู่ครบไม่สูญหาย)`,
-      confirmLabel: 'ตัดการเชื่อมต่อ',
+      title: 'ยืนยันยกเลิกการเชื่อมต่อ Google Sheet?',
+      description: `ต้องการยกเลิกการเชื่อมต่อกับ "${targetSheet.spreadsheetTitle}" และรีเฟรชระบบทันทีหรือไม่`,
+      details: [
+        `Sheet ID: ${targetSheet.spreadsheetId}`,
+        'หยุดการซิงค์ Real-Time กับ Google Sheet นี้ทันที',
+        'รีเฟรชหน้าจอและสถานะระบบให้เป็นปัจจุบันแบบ Real-Time (ข้อมูลในเครื่องยังคงอยู่ครบ)',
+      ],
+      confirmLabel: 'ยืนยันยกเลิกและรีเฟรชระบบ',
+      cancelLabel: 'กลับไปก่อน',
       tone: 'danger',
       onConfirm: () => {
+        setConfirmBusy(true);
+        try {
+          localStorage.removeItem(STORAGE_SHEET_META_KEY);
+        } catch {
+          // ignore storage errors
+        }
+
+        const refreshedPayload: PersistedAppState = {
+          selectedYear,
+          units,
+          ceilings,
+          records,
+          hasUnsyncedChanges: false,
+          updatedAt: new Date().toISOString(),
+        };
+
+        try {
+          localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(refreshedPayload));
+        } catch {
+          // ignore storage quota errors
+        }
+
+        if (typeof BroadcastChannel !== 'undefined') {
+          try {
+            const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+            ch.postMessage({
+              sender: tabIdRef.current,
+              type: 'sheet_disconnected',
+              state: refreshedPayload,
+            });
+            ch.close();
+          } catch {
+            // ignore BroadcastChannel errors
+          }
+        }
+
+        connectionRef.current = null;
         setConnection(null);
+        setIsSyncing(false);
         setRemoteUpdatePending(false);
+        setHasUnsyncedChanges(false);
+        setSheetsModalOpen(false);
+        setSelectedPeriod('ALL');
+        setSelectedUnitId('ALL');
+        setSystemRefreshKey((k) => k + 1);
+        setConfirmBusy(false);
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-        showNotice('info', 'ตัดการเชื่อมต่อ Google Sheet ID แล้ว โดยข้อมูลปัจจุบันยังคงอยู่ครบถ้วน');
+        showNotice(
+          'success',
+          'ยกเลิกการเชื่อมต่อ Google Sheet และรีเฟรชระบบแบบ Real-Time เรียบร้อยแล้ว (ข้อมูลปัจจุบันยังคงอยู่ครบถ้วน)'
+        );
       },
     });
   };
@@ -1059,6 +1139,18 @@ export default function App() {
                 )}
               </button>
 
+              {connection && (
+                <button
+                  type="button"
+                  onClick={handleDisconnectSheet}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50/90 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/80"
+                  title="ยกเลิกการเชื่อมต่อ Google Sheet ทันที"
+                >
+                  <Unlink className="h-3.5 w-3.5 shrink-0" />
+                  ยกเลิกเชื่อม Sheet
+                </button>
+              )}
+
               <div className="relative flex items-center">
                 <Calendar className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                 <select
@@ -1080,7 +1172,7 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+      <main key={systemRefreshKey} className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
         {/* Real-Time Sheet Status Strip when connected */}
         {connection && (
           <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
@@ -1100,7 +1192,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handlePullFromSheets}
@@ -1121,6 +1213,14 @@ export default function App() {
                   {hasUnsyncedChanges ? 'ส่งขึ้น Sheet*' : 'ส่งขึ้น Sheet'}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleDisconnectSheet}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:bg-slate-800 dark:text-rose-300 dark:hover:bg-rose-950/60"
+              >
+                <Unlink className="h-3 w-3" />
+                ยกเลิกเชื่อม Google Sheet
+              </button>
             </div>
           </div>
         )}
