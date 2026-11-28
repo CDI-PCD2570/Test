@@ -331,11 +331,13 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       โหมดการแปลงข้อมูล
                     </div>
                     <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-white">
-                      {parsedPreview.usedMode === 'cdd-hierarchical'
-                        ? 'แผนปฏิบัติงานแบบลำดับชั้น (12 คอลัมน์)'
-                        : parsedPreview.usedMode === 'json-backup'
-                          ? 'ข้อมูลสำรองระบบ JSON'
-                          : 'ตารางทั่วไป (จับคู่คอลัมน์อัจฉริยะ)'}
+                      {parsedPreview.usedMode === 'cdd-approval-status'
+                        ? 'สถานะการขออนุมัติโครงการ (รูปแบบ S01 · 8 คอลัมน์)'
+                        : parsedPreview.usedMode === 'cdd-hierarchical'
+                          ? 'แผนปฏิบัติงานแบบลำดับชั้น (12 คอลัมน์)'
+                          : parsedPreview.usedMode === 'json-backup'
+                            ? 'ข้อมูลสำรองระบบ JSON'
+                            : 'ตารางทั่วไป (จับคู่คอลัมน์อัจฉริยะ)'}
                     </div>
                   </div>
                 )}

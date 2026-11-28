@@ -54,6 +54,10 @@ export const RECORD_HEADERS = [
   'ความก้าวหน้า (%)',
   'ระดับความเร่งด่วน/ความเสี่ยง',
   'ข้อสั่งการผู้บริหาร',
+  'วันที่รับเรื่อง',
+  'ประเด็นสำคัญ',
+  'ขั้นตอนต่อไป',
+  'ข้อมูล ณ วันที่',
 ];
 
 export const CEILING_HEADERS = [
@@ -305,6 +309,10 @@ function parseAppRecordsRows(matrix: string[][], fallbackYear: FiscalYear): Budg
       progressPct: typeof parsedPct === 'number' && Number.isFinite(parsedPct) ? parsedPct : undefined,
       riskLevel: normalizeRiskLevel(String(row[29] ?? '')),
       executiveNote: String(row[30] ?? ''),
+      receivedDate: String(row[31] ?? ''),
+      keyIssue: String(row[32] ?? ''),
+      nextStep: String(row[33] ?? ''),
+      dataAsOf: String(row[34] ?? '') || undefined,
     };
 
     const resolved = resolveTrackingDetails(base);
@@ -506,6 +514,10 @@ export async function pushViaAppsScript(
         resolved.progressPct,
         resolved.riskLevel,
         r.executiveNote || '',
+        r.receivedDate || '',
+        r.keyIssue || '',
+        r.nextStep || '',
+        r.dataAsOf || '',
       ];
     }),
   ];

@@ -58,7 +58,7 @@ import {
 } from './utils/formatters';
 import { buildStarterTemplate2570 } from './utils/starterTemplate';
 
-const STORAGE_STATE_KEY = 'thai_budget_2570_state_v2';
+const STORAGE_STATE_KEY = 'thai_budget_2570_state_v3';
 const STORAGE_SHEET_META_KEY = 'thai_budget_2570_sheet_meta';
 const STORAGE_THEME_KEY = 'thai_budget_2570_theme';
 const SYNC_CHANNEL_NAME = 'thai_budget_2570_realtime_sync';
@@ -104,7 +104,19 @@ interface NoticeBanner {
 }
 
 export default function App() {
-  const initialState = useMemo(() => loadPersistedState(), []);
+  const initialState = useMemo(() => {
+    const saved = loadPersistedState();
+    if (saved) return saved;
+    const starter = buildStarterTemplate2570('2570');
+    return {
+      selectedYear: '2570' as FiscalYear,
+      units: DEFAULT_UNITS,
+      ceilings: starter.ceilings,
+      records: starter.records,
+      hasUnsyncedChanges: false,
+      updatedAt: new Date().toISOString(),
+    };
+  }, []);
 
   // Theme state (properly wired with @custom-variant dark in index.css)
   const [isDark, setIsDark] = useState<boolean>(() => {
@@ -1000,6 +1012,9 @@ export default function App() {
               </h1>
               <p className="hidden truncate text-[11px] text-slate-600 sm:block dark:text-slate-300">
                 สถาบันการพัฒนาชุมชน · ช่วงงบประมาณ {selectedFiscalInfo?.period}
+                {filteredRecords.find((r) => r.dataAsOf)?.dataAsOf
+                  ? ` · ${filteredRecords.find((r) => r.dataAsOf)?.dataAsOf}`
+                  : ''}
               </p>
             </div>
           </div>

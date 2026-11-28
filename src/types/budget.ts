@@ -73,6 +73,8 @@ export const OUTPUT_GROUPS = [
 ] as const;
 
 export const APPROVAL_STATUS_OPTIONS = [
+  'ตรวจสอบภายใน',
+  'เสนอ อพช.อนุมัติ',
   'กง.เขียนโครงการ',
   'ส่ง กง.ปสผ. ตรวจสอบ',
   'กลุ่มงานรับคืน',
@@ -166,28 +168,33 @@ export function resolveUnitByLabel(
   units: DepartmentUnit[] = DEFAULT_UNITS
 ): DepartmentUnit {
   const clean = (rawLabel || '').trim();
+  const lower = clean.toLowerCase();
   const exact = units.find((u) => u.name === clean);
   if (exact) return exact;
 
   if (clean.includes('ประสานแผน') || clean.includes('ปสผ')) {
     return units.find((u) => u.id === 'unit-01') || units[0];
   }
-  if (clean.includes('ส่งเสริมมาตรฐาน') || clean.includes('ทรัพยากรบุคคล')) {
+  if (
+    clean.includes('ส่งเสริมมาตรฐาน') ||
+    clean.includes('ทรัพยากรบุคคล') ||
+    clean.includes('มฐ')
+  ) {
     return units.find((u) => u.id === 'unit-02') || units[1] || units[0];
   }
   if (clean.includes('วิจัย')) {
     return units.find((u) => u.id === 'unit-03') || units[2] || units[0];
   }
-  if (clean.includes('จัดการความรู้')) {
+  if (clean.includes('จัดการความรู้') || lower === 'km' || lower.includes('km.')) {
     return units.find((u) => u.id === 'unit-04') || units[3] || units[0];
   }
-  if (clean.includes('วิทยบริการ')) {
+  if (clean.includes('วิทยบริการ') || clean.includes('ศวบ')) {
     return units.find((u) => u.id === 'unit-05') || units[4] || units[0];
   }
-  if (clean.includes('วิทยาลัย')) {
+  if (clean.includes('วิทยาลัย') || clean.includes('วพช')) {
     return units.find((u) => u.id === 'unit-06') || units[5] || units[0];
   }
-  if (clean.includes('บริหารทั่วไป')) {
+  if (clean.includes('บริหารทั่วไป') || clean.includes('ฝบท')) {
     return units.find((u) => u.id === 'unit-07') || units[6] || units[0];
   }
 
@@ -261,6 +268,17 @@ export const PROJECT_RISK_LEVELS: ProjectRiskLevel[] = [
   'เร่งด่วน/ล่าช้า',
 ];
 
+function hasEditOrReturnKeyword(text: string): boolean {
+  return (
+    text.includes('แก้ไข') ||
+    text.includes('แก้้ไข') ||
+    text.includes('ไก้ไข') ||
+    text.includes('แก้ไป') ||
+    text.includes('ส่งกลับ') ||
+    text.includes('รับคืน')
+  );
+}
+
 export function resolveTrackingDetails(
   r: Pick<
     BudgetRecord,
@@ -272,6 +290,8 @@ export function resolveTrackingDetails(
     | 'approvalStatus'
     | 'sentFromPlanDate'
     | 'outcomeSummary'
+    | 'keyIssue'
+    | 'nextStep'
   >
 ): {
   stage: ProjectTrackingStage;
@@ -279,6 +299,9 @@ export function resolveTrackingDetails(
   riskLevel: ProjectRiskLevel;
 } {
   const approval = (r.approvalStatus || '').trim();
+  const issueAndNext = `${r.keyIssue || ''} ${r.nextStep || ''}`.trim();
+  const needsRevision = hasEditOrReturnKeyword(approval) || hasEditOrReturnKeyword(issueAndNext);
+  const isSubmittedToDg = approval.includes('อพช') || approval.includes('อนุมัติโครงการแล้ว');
   const isDone = Boolean(
     r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
   );
@@ -290,7 +313,7 @@ export function resolveTrackingDetails(
     stage = 'ชะลอ / ยกเลิก';
   } else if (isDone) {
     stage = 'ดำเนินการและเบิกจ่ายเสร็จสิ้น';
-  } else if (approval.includes('รับคืน') || approval.includes('แก้ไข')) {
+  } else if (needsRevision) {
     stage = 'ส่งคืนแก้ไข / ปรับปรุงโครงการ';
   } else if (approval.includes('อนุมัติโครงการแล้ว') || approval.includes('ศพช.')) {
     stage = 'อนุมัติโครงการแล้ว / เตรียมดำเนินการ';
@@ -299,7 +322,12 @@ export function resolveTrackingDetails(
     (r.outcomeSummary || '').trim().length > 0
   ) {
     stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
-  } else if (approval.includes('ปสผ') || approval.includes('เสนอ') || Boolean(r.sentFromPlanDate)) {
+  } else if (
+    approval.includes('ปสผ') ||
+    approval.includes('เสนอ') ||
+    approval.includes('ตรวจสอบภายใน') ||
+    Boolean(r.sentFromPlanDate)
+  ) {
     stage = 'อยู่ระหว่างเสนอขออนุมัติ (กง.ปสผ.)';
   } else if (r.status === 'อยู่ระหว่างดำเนินการ') {
     stage = 'อยู่ระหว่างดำเนินกิจกรรม / สรุปผล';
@@ -310,7 +338,11 @@ export function resolveTrackingDetails(
   let progressPct =
     typeof r.progressPct === 'number' && Number.isFinite(r.progressPct)
       ? Math.min(100, Math.max(0, Math.round(r.progressPct)))
-      : PROJECT_TRACKING_STAGES.find((s) => s.stage === stage)?.defaultPct ?? 0;
+      : isSubmittedToDg && !needsRevision
+        ? 45
+        : approval.includes('ตรวจสอบภายใน') && !needsRevision
+          ? 30
+          : PROJECT_TRACKING_STAGES.find((s) => s.stage === stage)?.defaultPct ?? 0;
   if (isDone && !r.trackingStage) {
     progressPct = 100;
   }
@@ -318,10 +350,19 @@ export function resolveTrackingDetails(
   let riskLevel: ProjectRiskLevel;
   if (r.riskLevel && PROJECT_RISK_LEVELS.includes(r.riskLevel)) {
     riskLevel = r.riskLevel;
-  } else if (stage === 'ส่งคืนแก้ไข / ปรับปรุงโครงการ') {
-    riskLevel = 'เฝ้าระวัง';
-  } else if (stage === 'ชะลอ / ยกเลิก') {
+  } else if (
+    stage === 'ชะลอ / ยกเลิก' ||
+    (needsRevision &&
+      (issueAndNext.includes('ผอ.') ||
+        issueAndNext.includes('ส่งกลับ') ||
+        issueAndNext.includes('ประมาณการ')))
+  ) {
     riskLevel = 'เร่งด่วน/ล่าช้า';
+  } else if (
+    stage === 'ส่งคืนแก้ไข / ปรับปรุงโครงการ' ||
+    issueAndNext.includes('ปรับแผน')
+  ) {
+    riskLevel = 'เฝ้าระวัง';
   } else {
     riskLevel = 'ปกติ';
   }
@@ -369,6 +410,11 @@ export interface BudgetRecord {
   scheduleText?: string; // กำหนดดำเนินการ วัน/เดือน/ปี
   targetGroup?: string; // กลุ่มเป้าหมาย
   outcomeSummary?: string; // ผลการดำเนินงาน
+  // Project approval status fields (S01 schema: วันที่รับเรื่อง / สถานะปัจจุบัน / ประเด็นสำคัญ / ขั้นตอนต่อไป)
+  receivedDate?: string; // วันที่รับเรื่อง (e.g. 19.10.69)
+  keyIssue?: string; // ประเด็นสำคัญ
+  nextStep?: string; // ขั้นตอนต่อไป
+  dataAsOf?: string; // ข้อมูล ณ วันที่ ...
   // Detailed Executive Tracking Fields
   trackingStage?: ProjectTrackingStage;
   progressPct?: number; // 0 - 100

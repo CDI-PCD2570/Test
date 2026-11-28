@@ -41,7 +41,7 @@ import {
   formatThaiDate,
 } from '../utils/formatters';
 
-export type TrackingGroupBy = 'stage' | 'unit' | 'section' | 'risk';
+export type TrackingGroupBy = 'stage' | 'approval' | 'unit' | 'section' | 'risk';
 
 interface ProjectTrackingBoardProps {
   records: BudgetRecord[];
@@ -198,6 +198,9 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           (record.targetGroup || '').toLowerCase().includes(q) ||
           (record.outcomeSummary || '').toLowerCase().includes(q) ||
           (record.executiveNote || '').toLowerCase().includes(q) ||
+          (record.receivedDate || '').toLowerCase().includes(q) ||
+          (record.keyIssue || '').toLowerCase().includes(q) ||
+          (record.nextStep || '').toLowerCase().includes(q) ||
           tracking.stage.toLowerCase().includes(q) ||
           tracking.riskLevel.toLowerCase().includes(q) ||
           (record.itemNo || '').toLowerCase().includes(q) ||
@@ -257,6 +260,28 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           `ความคืบหน้ามาตรฐาน ${stageMeta.defaultPct}%`
         );
       }).filter((g) => g.items.length > 0);
+    }
+
+    if (groupBy === 'approval') {
+      const map = new Map<string, CategoryGroup['items']>();
+      for (const item of baseFiltered) {
+        const key = (item.record.approvalStatus || 'ไม่ระบุสถานะปัจจุบัน').trim();
+        const existing = map.get(key) || [];
+        existing.push(item);
+        map.set(key, existing);
+      }
+      return Array.from(map.entries())
+        .sort((a, b) => b[1].length - a[1].length)
+        .map(([label, items]) => {
+          const tone: CategoryGroup['tone'] = label.includes('อพช') || label.includes('อนุมัติแล้ว')
+            ? 'indigo'
+            : label.includes('ตรวจสอบ')
+              ? 'amber'
+              : label.includes('รับคืน') || label.includes('แก้ไข')
+                ? 'rose'
+                : 'blue';
+          return buildGroupMeta(label, `สถานะปัจจุบัน: ${label}`, tone, items);
+        });
     }
 
     if (groupBy === 'unit') {
@@ -357,6 +382,9 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                 {visibleGroups.length}
               </strong>{' '}
               หมวดหมู่
+              {records.find((r) => r.dataAsOf)?.dataAsOf
+                ? ` · ${records.find((r) => r.dataAsOf)?.dataAsOf}`
+                : ''}
             </p>
           </div>
 
@@ -429,6 +457,18 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
             >
               <Layers className="h-3.5 w-3.5" />
               ขั้นตอนติดตาม (7 ระยะ)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleGroupByChange('approval')}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                groupBy === 'approval'
+                  ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              สถานะปัจจุบัน
             </button>
             <button
               type="button"
@@ -686,6 +726,11 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                     ? `Q${rec.targetQuarter}`
                                     : formatThaiDate(rec.actionDate)}
                                 </div>
+                                {rec.receivedDate && (
+                                  <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                    รับเรื่อง {rec.receivedDate}
+                                  </div>
+                                )}
                               </td>
 
                               <td className="px-3.5 py-3 align-top max-w-[330px]">
@@ -717,7 +762,17 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                     {rec.scheduleText && <span>{rec.scheduleText}</span>}
                                   </div>
                                 )}
-                                {(rec.outcomeSummary || rec.note) && (
+                                {rec.keyIssue && (
+                                  <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                    ประเด็นสำคัญ: {rec.keyIssue}
+                                  </div>
+                                )}
+                                {rec.nextStep && (
+                                  <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                                    ขั้นตอนต่อไป: {rec.nextStep}
+                                  </div>
+                                )}
+                                {!rec.nextStep && (rec.outcomeSummary || rec.note) && (
                                   <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
                                     ผลดำเนินงาน: {rec.outcomeSummary || rec.note}
                                   </div>
@@ -812,12 +867,14 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                   ))}
                                 </select>
 
-                                <div className="mt-1.5 text-[11px] text-slate-700 dark:text-slate-200">
-                                  {rec.approvalStatus || '-'}
+                                <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                                  สถานะ: {rec.approvalStatus || '-'}
                                 </div>
-                                {rec.sentFromPlanDate && (
+                                {(rec.receivedDate || rec.sentFromPlanDate) && (
                                   <div className="mt-0.5 font-mono-num text-[10px] text-slate-600 dark:text-slate-300">
-                                    ออก กง.ปสผ.: {rec.sentFromPlanDate}
+                                    {rec.receivedDate
+                                      ? `วันที่รับเรื่อง: ${rec.receivedDate}`
+                                      : `ออก กง.ปสผ.: ${rec.sentFromPlanDate}`}
                                   </div>
                                 )}
                               </td>

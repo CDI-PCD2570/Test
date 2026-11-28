@@ -10,6 +10,7 @@ import {
   FiscalYear,
   RECORD_STATUS_OPTIONS,
   RecordStatus,
+  resolveTrackingDetails,
   resolveUnitByLabel,
 } from '../types/budget';
 import {
@@ -17,6 +18,8 @@ import {
   normalizeSentDate,
   parseAmount,
   parseOperationalPlanMatrix,
+  parseProjectApprovalStatusMatrix,
+  parseThaiShortDateToIso,
   quarterToIsoDate,
 } from './csvImporter';
 
@@ -37,11 +40,14 @@ export type ImportColumnField =
   | 'venue'
   | 'isCompleted'
   | 'approvalStatus'
+  | 'receivedDate'
   | 'sentFromPlanDate'
   | 'targetQuarter'
   | 'scheduleText'
   | 'targetGroup'
   | 'outcomeSummary'
+  | 'keyIssue'
+  | 'nextStep'
   | 'status'
   | 'documentRef'
   | 'actionDate';
@@ -68,12 +74,15 @@ export const IMPORT_FIELD_LABELS: Array<{ key: ImportColumnField; label: string;
   { key: 'plannedAmount', label: 'งบประมาณตามแผน (บาท)' },
   { key: 'disbursedAmount', label: 'เบิกจ่ายจริง (บาท)' },
   { key: 'itemNo', label: 'ที่ / ลำดับข้อ' },
+  { key: 'approvalStatus', label: 'สถานะปัจจุบัน / สถานะขออนุมัติ' },
+  { key: 'receivedDate', label: 'วันที่รับเรื่อง' },
+  { key: 'keyIssue', label: 'ประเด็นสำคัญ' },
+  { key: 'nextStep', label: 'ขั้นตอนต่อไป' },
   { key: 'budgetSection', label: 'หมวดงบ (ดำเนินงาน/ฝึกอบรม)' },
   { key: 'outputName', label: 'ผลผลิต / แผนงาน' },
   { key: 'parentTitle', label: 'โครงการหลัก' },
   { key: 'venue', label: 'สถานที่' },
   { key: 'isCompleted', label: 'ดำเนินการเรียบร้อย (TRUE/FALSE)' },
-  { key: 'approvalStatus', label: 'สถานะขออนุมัติโครงการ' },
   { key: 'sentFromPlanDate', label: 'ออกจาก กง.ปสผ.' },
   { key: 'targetQuarter', label: 'ดำเนินการไตรมาส' },
   { key: 'scheduleText', label: 'กำหนดดำเนินการ วัน/เดือน/ปี' },
@@ -801,7 +810,7 @@ export function suggestColumnMapping(headers: string[]): ColumnMapping {
   pick('parentTitle', [(h) => h.includes('โครงการหลัก'), (h) => h.includes('parent')]);
   pick('title', [
     (h) => h === 'โครงการ',
-    (h) => h.includes('โครงการ / กิจกรรม') || h.includes('ชื่อโครงการ') || h.includes('ชื่อกิจกรรม'),
+    (h) => h.includes('แผนงานงบประมาณ') || h.includes('โครงการ / กิจกรรม') || h.includes('ชื่อโครงการ') || h.includes('ชื่อกิจกรรม'),
     (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ'),
     (h) => h.includes('กิจกรรม') || h.includes('รายการ') || h.includes('project') || h.includes('title') || h.includes('activity') || h.includes('name'),
   ]);
@@ -819,11 +828,16 @@ export function suggestColumnMapping(headers: string[]): ColumnMapping {
   pick('itemNo', [
     (h) => h === 'ที่' || h.startsWith('ที่/') || h.includes('ลำดับ') || h === 'ข้อ' || h === 'no' || h === 'item',
   ]);
+  pick('approvalStatus', [
+    (h) => h.includes('สถานะปัจจุบัน') || h.includes('ขออนุมัติ') || h.includes('approval'),
+  ]);
+  pick('receivedDate', [(h) => h.includes('วันที่รับเรื่อง') || h.includes('รับเรื่อง')]);
+  pick('keyIssue', [(h) => h.includes('ประเด็นสำคัญ') || h.includes('ประเด็น') || h.includes('issue')]);
+  pick('nextStep', [(h) => h.includes('ขั้นตอนต่อไป') || h.includes('next step')]);
   pick('budgetSection', [(h) => h.includes('หมวดงบ') || h.includes('ประเภทงบ') || h === 'section']);
   pick('outputName', [(h) => h.includes('ผลผลิต') || h.includes('ยุทธศาสตร์') || h.includes('output')]);
   pick('venue', [(h) => h.includes('สถานที่') || h.includes('พื้นที่') || h.includes('venue') || h.includes('location')]);
   pick('isCompleted', [(h) => h.includes('ดำเนินการเรียบร้อย') || h.includes('แล้วเสร็จ') || h.includes('completed') || h.includes('done')]);
-  pick('approvalStatus', [(h) => h.includes('ขออนุมัติ') || h.includes('approval')]);
   pick('sentFromPlanDate', [(h) => h.includes('ปสผ') || h.includes('ออกจาก')]);
   pick('targetQuarter', [(h) => h.includes('ไตรมาส') || h.includes('quarter')]);
   pick('scheduleText', [(h) => h.includes('กำหนดดำเนินการ') || h.includes('วัน/เดือน/ปี') || h.includes('ระยะเวลา') || h.includes('schedule')]);
@@ -911,13 +925,27 @@ export function isHierarchicalOperationalMatrix(matrix: string[][]): boolean {
   return false;
 }
 
+export function isApprovalStatusMatrix(matrix: string[][]): boolean {
+  for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+    const cells = matrix[r].map((c) => (c || '').replace(/\s+/g, ' ').trim());
+    const hasProj = cells.some(
+      (h) => h.includes('โครงการ') || h.includes('แผนงานงบประมาณ') || h.includes('กิจกรรม')
+    );
+    const hasApprovalCols =
+      cells.some((h) => h.includes('สถานะปัจจุบัน') || h.includes('วันที่รับเรื่อง')) &&
+      cells.some((h) => h.includes('ประเด็นสำคัญ') || h.includes('ขั้นตอนต่อไป'));
+    if (hasProj && hasApprovalCols) return true;
+  }
+  return false;
+}
+
 export function buildRecordsFromSource(
   source: ExtractedSource,
   options: BuildImportOptions
 ): {
   records: BudgetRecord[];
   ceilings: BudgetCeiling[];
-  usedMode: 'json-backup' | 'cdd-hierarchical' | 'column-mapped';
+  usedMode: 'json-backup' | 'cdd-approval-status' | 'cdd-hierarchical' | 'column-mapped';
 } {
   const units = options.units || DEFAULT_UNITS;
   const { fiscalYear } = options;
@@ -933,6 +961,17 @@ export function buildRecordsFromSource(
   const matrix = source.matrix;
   if (matrix.length < 2) {
     return { records: [], ceilings: [], usedMode: 'column-mapped' };
+  }
+
+  if (options.mode === 'auto' && isApprovalStatusMatrix(matrix)) {
+    const approvalRecords = parseProjectApprovalStatusMatrix(matrix, fiscalYear, units);
+    if (approvalRecords.length > 0) {
+      return {
+        records: approvalRecords,
+        ceilings: [],
+        usedMode: 'cdd-approval-status',
+      };
+    }
   }
 
   if (options.mode === 'auto' && isHierarchicalOperationalMatrix(matrix)) {
@@ -961,7 +1000,17 @@ export function buildRecordsFromSource(
     const row = matrix[i];
     if (!row || row.every((c) => !c || !c.trim())) continue;
 
-    const rawTitle = getCell(row, 'title');
+    const joinedRow = row.map((c) => (c || '').trim()).filter(Boolean).join(' ');
+    if (
+      joinedRow.includes('ข้อมูล ณ วันที่') ||
+      joinedRow.startsWith('หมายเหตุ') ||
+      joinedRow.startsWith('สรุปกรอบงบประมาณ') ||
+      joinedRow === 'รวมทั้งหมด'
+    ) {
+      continue;
+    }
+
+    const rawTitle = getCell(row, 'title').replace(/\s*\n+\s*/g, ' ').trim();
     const rawItem = getCell(row, 'itemNo');
     const plannedAmt = parseAmount(getCell(row, 'plannedAmount'));
     const disbursedRawAmt = parseAmount(getCell(row, 'disbursedAmount'));
@@ -989,19 +1038,24 @@ export function buildRecordsFromSource(
 
     const unitRaw = getCell(row, 'unitName');
     const resolvedUnit = unitRaw ? resolveUnitByLabel(unitRaw, units) : units[0];
-    const budgetSection = getCell(row, 'budgetSection') || 'งบดำเนินงาน';
+    const budgetSection =
+      getCell(row, 'budgetSection') || (title.includes('งบอบรม') ? 'งบฝึกอบรม' : 'งบดำเนินงาน');
     const outputName = getCell(row, 'outputName');
     const parentTitle = getCell(row, 'parentTitle');
     const venue = getCell(row, 'venue');
     const approvalStatus = getCell(row, 'approvalStatus');
-    const sentFromPlanDate = normalizeSentDate(getCell(row, 'sentFromPlanDate'));
+    const receivedDate = getCell(row, 'receivedDate');
+    const keyIssue = getCell(row, 'keyIssue').replace(/\s*\n+\s*/g, ' · ').trim();
+    const nextStep = getCell(row, 'nextStep').replace(/\s*\n+\s*/g, ' · ').trim();
+    const sentFromPlanDate = normalizeSentDate(getCell(row, 'sentFromPlanDate')) || receivedDate;
     const targetQuarter = getCell(row, 'targetQuarter');
     const scheduleText = getCell(row, 'scheduleText');
     const targetGroup = getCell(row, 'targetGroup');
-    const outcomeSummary = getCell(row, 'outcomeSummary');
+    const outcomeSummary =
+      getCell(row, 'outcomeSummary') || (nextStep ? `ขั้นตอนต่อไป: ${nextStep}` : '');
     const documentRef = getCell(row, 'documentRef');
     const completedRaw = getCell(row, 'isCompleted');
-    const rawStatus = getCell(row, 'status');
+    const rawStatus = getCell(row, 'status') || approvalStatus;
 
     const isCompleted = parseBoolCompleted(completedRaw, rawStatus, disbursedRawAmt);
     const status = normalizeRecordStatus(rawStatus, isCompleted);
@@ -1009,9 +1063,12 @@ export function buildRecordsFromSource(
       disbursedRawAmt > 0 ? disbursedRawAmt : isCompleted ? plannedAmt : 0;
     const finalPlanned = plannedAmt > 0 ? plannedAmt : finalDisbursed;
     const fallbackDate = quarterToIsoDate(targetQuarter, fiscalYear);
-    const actionDate = normalizeIsoOrThaiDate(getCell(row, 'actionDate'), fallbackDate);
+    const actionDate = normalizeIsoOrThaiDate(
+      getCell(row, 'actionDate'),
+      parseThaiShortDateToIso(receivedDate, fallbackDate)
+    );
 
-    results.push({
+    const baseRec: BudgetRecord = {
       id: `imp-${fiscalYear}-${results.length + 1}-${Math.random().toString(36).slice(2, 5)}`,
       fiscalYear,
       unitId: resolvedUnit.id,
@@ -1025,7 +1082,7 @@ export function buildRecordsFromSource(
       status,
       actionDate,
       documentRef,
-      note: outcomeSummary,
+      note: keyIssue || outcomeSummary,
       updatedAt: now,
       budgetSection,
       outputName,
@@ -1039,6 +1096,19 @@ export function buildRecordsFromSource(
       scheduleText,
       targetGroup,
       outcomeSummary,
+      receivedDate,
+      keyIssue,
+      nextStep,
+      executiveNote:
+        keyIssue && nextStep ? `${keyIssue} → ${nextStep}` : keyIssue || nextStep || '',
+    };
+
+    const resolved = resolveTrackingDetails(baseRec);
+    results.push({
+      ...baseRec,
+      trackingStage: resolved.stage,
+      progressPct: resolved.progressPct,
+      riskLevel: resolved.riskLevel,
     });
   }
 

@@ -503,6 +503,9 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
           (r.venue || '').toLowerCase().includes(q) ||
           (r.approvalStatus || '').toLowerCase().includes(q) ||
           (r.executiveNote || '').toLowerCase().includes(q) ||
+          (r.receivedDate || '').toLowerCase().includes(q) ||
+          (r.keyIssue || '').toLowerCase().includes(q) ||
+          (r.nextStep || '').toLowerCase().includes(q) ||
           (r.itemNo || '').toLowerCase().includes(q)
         );
       })
@@ -538,6 +541,9 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
               ช่วงเวลา: {periodLabel} · ครอบคลุม {units.length} หน่วยงาน/สังกัด · รายการนำเสนอ{' '}
               {yearRecords.length} รายการ
+              {yearRecords.find((r) => r.dataAsOf)?.dataAsOf
+                ? ` · ${yearRecords.find((r) => r.dataAsOf)?.dataAsOf}`
+                : ''}
             </p>
           </div>
         </div>
@@ -1458,6 +1464,11 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
                           {rec.targetQuarter ? `Q${rec.targetQuarter}` : formatThaiDate(rec.actionDate)}
                         </div>
+                        {rec.receivedDate && (
+                          <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            รับเรื่อง {rec.receivedDate}
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-3 py-3 align-top max-w-[300px]">
@@ -1488,7 +1499,17 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                             )}
                           </div>
                         )}
-                        {rec.outcomeSummary && (
+                        {rec.keyIssue && (
+                          <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                            ประเด็นสำคัญ: {rec.keyIssue}
+                          </div>
+                        )}
+                        {rec.nextStep && (
+                          <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                            ขั้นตอนต่อไป: {rec.nextStep}
+                          </div>
+                        )}
+                        {!rec.nextStep && rec.outcomeSummary && (
                           <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
                             ผล: {rec.outcomeSummary}
                           </div>
@@ -1598,14 +1619,18 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         ) : (
                           <span className="font-semibold">{tracking.riskLevel}</span>
                         )}
-                        <div className="mt-1.5 text-[11px] text-slate-700 dark:text-slate-200">
-                          {rec.approvalStatus || '-'}
+                        <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                          สถานะ: {rec.approvalStatus || '-'}
                         </div>
-                        {(rec.sentFromPlanDate || rec.scheduleText) && (
+                        {(rec.receivedDate || rec.sentFromPlanDate || rec.scheduleText) && (
                           <div className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-300">
-                            {rec.sentFromPlanDate ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}` : ''}
-                            {rec.sentFromPlanDate && rec.scheduleText ? ' · ' : ''}
-                            {rec.scheduleText || ''}
+                            {rec.receivedDate
+                              ? `รับเรื่อง ${rec.receivedDate}`
+                              : rec.sentFromPlanDate
+                                ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}`
+                                : ''}
+                            {!rec.receivedDate && rec.sentFromPlanDate && rec.scheduleText ? ' · ' : ''}
+                            {!rec.receivedDate && rec.scheduleText ? rec.scheduleText : ''}
                           </div>
                         )}
                       </td>

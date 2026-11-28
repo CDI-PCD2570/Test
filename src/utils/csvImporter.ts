@@ -5,6 +5,7 @@ import {
   ExpenseCategory,
   FiscalYear,
   RecordStatus,
+  resolveTrackingDetails,
   resolveUnitByLabel,
 } from '../types/budget';
 
@@ -117,6 +118,29 @@ function normalizeSentDate(raw: string): string {
     }
   }
   return v;
+}
+
+/**
+ * Parses Thai short date like "19.10.69" or "8/10/2569" into ISO YYYY-MM-DD.
+ */
+export function parseThaiShortDateToIso(raw: string, fallbackIso: string): string {
+  const v = (raw || '').trim();
+  if (!v) return fallbackIso;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+
+  const m = v.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
+  if (m) {
+    const day = m[1].padStart(2, '0');
+    const month = m[2].padStart(2, '0');
+    let year = parseInt(m[3], 10);
+    if (year < 100) {
+      year = 2500 + year - 543;
+    } else if (year > 2400) {
+      year -= 543;
+    }
+    return `${year}-${month}-${day}`;
+  }
+  return fallbackIso;
 }
 
 interface RawParsedCsvRow {
@@ -378,12 +402,208 @@ export function parseOperationalPlanMatrix(
   });
 }
 
+/**
+ * Parses the S01 Project Approval Status sheet schema:
+ * ที่, แผนงานงบประมาณ/ผลผลิต/โครงการ/กิจกรรม, งบประมาณ, กลุ่มงาน,
+ * วันที่รับเรื่อง, สถานะปัจจุบัน, ประเด็นสำคัญ, ขั้นตอนต่อไป
+ */
+export function parseProjectApprovalStatusMatrix(
+  matrix: string[][],
+  fiscalYear: FiscalYear,
+  units: DepartmentUnit[] = DEFAULT_UNITS
+): BudgetRecord[] {
+  if (matrix.length < 2) return [];
+
+  let headerIdx = -1;
+  for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+    const cells = matrix[r].map((c) => (c || '').replace(/\s+/g, ' ').trim());
+    const hasProj = cells.some(
+      (h) => h.includes('โครงการ') || h.includes('แผนงานงบประมาณ') || h.includes('กิจกรรม')
+    );
+    const hasApprovalCols =
+      cells.some((h) => h.includes('สถานะปัจจุบัน') || h.includes('วันที่รับเรื่อง')) &&
+      cells.some((h) => h.includes('ประเด็นสำคัญ') || h.includes('ขั้นตอนต่อไป'));
+    if (hasProj && hasApprovalCols) {
+      headerIdx = r;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) return [];
+
+  // Extract banner context (quarter & year) and footer timestamp ("ข้อมูล ณ วันที่ ...")
+  const bannerText = matrix
+    .slice(0, headerIdx)
+    .flat()
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  let defaultQuarter = '1-2';
+  const qRangeMatch = bannerText.match(/ไตรมาส(?:มาส)?\s*([1-4])\s*[-–]\s*([1-4])/);
+  if (qRangeMatch) {
+    defaultQuarter = `${qRangeMatch[1]}-${qRangeMatch[2]}`;
+  } else {
+    const qSingle = bannerText.match(/ไตรมาส(?:มาส)?\s*([1-4])/);
+    if (qSingle) defaultQuarter = qSingle[1];
+  }
+
+  let dataAsOf = '';
+  for (let r = matrix.length - 1; r > headerIdx; r--) {
+    const joined = matrix[r].map((c) => (c || '').trim()).filter(Boolean).join(' ');
+    if (joined.includes('ข้อมูล ณ วันที่') || joined.startsWith('ณ วันที่')) {
+      dataAsOf = joined;
+      break;
+    }
+  }
+
+  const headerRow = matrix[headerIdx].map((c) => (c || '').replace(/\s+/g, ' ').trim());
+  const findCol = (predicates: Array<(h: string) => boolean>, fallback: number): number => {
+    for (const pred of predicates) {
+      const idx = headerRow.findIndex((h) => pred(h));
+      if (idx !== -1) return idx;
+    }
+    return fallback < headerRow.length ? fallback : -1;
+  };
+
+  const colIdx = {
+    itemNo: findCol([(h) => h === 'ที่', (h) => h.includes('ลำดับ')], 0),
+    title: findCol(
+      [
+        (h) => h.includes('แผนงานงบประมาณ'),
+        (h) => h.includes('โครงการ'),
+        (h) => h.includes('กิจกรรม'),
+      ],
+      1
+    ),
+    budget: findCol([(h) => h.includes('งบประมาณ'), (h) => h.includes('วงเงิน')], 2),
+    unitRaw: findCol([(h) => h.includes('กลุ่มงาน'), (h) => h.includes('หน่วยงาน')], 3),
+    receivedDate: findCol([(h) => h.includes('วันที่รับเรื่อง'), (h) => h.includes('รับเรื่อง')], 4),
+    currentState: findCol([(h) => h.includes('สถานะปัจจุบัน'), (h) => h === 'สถานะ'], 5),
+    keyIssue: findCol([(h) => h.includes('ประเด็นสำคัญ'), (h) => h.includes('ประเด็น')], 6),
+    nextStep: findCol([(h) => h.includes('ขั้นตอนต่อไป'), (h) => h.includes('ดำเนินการต่อ')], 7),
+  };
+
+  const getCell = (cols: string[], idx: number): string =>
+    idx >= 0 && idx < cols.length ? (cols[idx] || '').trim() : '';
+
+  const now = new Date().toISOString();
+  const records: BudgetRecord[] = [];
+
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
+    const cols = matrix[i];
+    if (!cols || cols.every((c) => !c || !c.trim())) continue;
+
+    const joinedRow = cols.map((c) => (c || '').trim()).filter(Boolean).join(' ');
+    if (
+      joinedRow.includes('ข้อมูล ณ วันที่') ||
+      joinedRow.startsWith('หมายเหตุ') ||
+      joinedRow.startsWith('สรุปกรอบงบประมาณ') ||
+      joinedRow.startsWith('รวมทั้งสิ้น')
+    ) {
+      continue;
+    }
+
+    const rawTitle = getCell(cols, colIdx.title).replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const itemNo = getCell(cols, colIdx.itemNo);
+    const budget = parseAmount(getCell(cols, colIdx.budget));
+    const unitRaw = getCell(cols, colIdx.unitRaw);
+
+    if (!rawTitle && budget === 0) continue;
+    if (!rawTitle && !itemNo) continue;
+
+    const receivedDate = getCell(cols, colIdx.receivedDate);
+    const currentState = getCell(cols, colIdx.currentState);
+    const keyIssue = getCell(cols, colIdx.keyIssue)
+      .replace(/\s*\n+\s*/g, ' · ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    const nextStep = getCell(cols, colIdx.nextStep)
+      .replace(/\s*\n+\s*/g, ' · ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
+    const resolvedUnit = unitRaw ? resolveUnitByLabel(unitRaw, units) : units[0];
+    const isTrainingBudget =
+      rawTitle.includes('งบอบรม') ||
+      rawTitle.includes('ฝึกอบรม') ||
+      rawTitle.includes('หลักสูตร') ||
+      rawTitle.includes('ประชุมเชิงปฏิบัติการ');
+    const budgetSection = rawTitle.includes('งบอบรม') ? 'งบฝึกอบรม' : 'งบดำเนินงาน';
+    const outputName = isTrainingBudget
+      ? 'โครงการฝึกอบรมบุคลากรกรมการพัฒนาชุมชน'
+      : 'ผลผลิตที่ 1 การจัดการฐานข้อมูลเพื่อการพัฒนาชุมชน';
+
+    const fallbackDate = quarterToIsoDate(defaultQuarter, fiscalYear);
+    const actionDate = parseThaiShortDateToIso(receivedDate, fallbackDate);
+
+    const isCompleted =
+      currentState.includes('เสร็จสิ้น') ||
+      currentState.includes('เบิกจ่ายแล้ว') ||
+      currentState.includes('เรียบร้อย');
+    const isCancelled = currentState.includes('ชะลอ') || currentState.includes('ยกเลิก');
+    const status: RecordStatus = isCancelled
+      ? 'ชะลอ/ยกเลิก'
+      : isCompleted
+        ? 'ดำเนินการเรียบร้อยแล้ว'
+        : 'อยู่ระหว่างดำเนินการ';
+
+    const baseRecord: BudgetRecord = {
+      id: `s01-${fiscalYear}-${itemNo || records.length + 1}`,
+      fiscalYear,
+      unitId: resolvedUnit.id,
+      unitName: resolvedUnit.name,
+      planCode: `${budgetSection === 'งบฝึกอบรม' ? 'TRN' : 'OPR'}-${fiscalYear}-${itemNo || String(records.length + 1)}`,
+      title: rawTitle,
+      category: inferCategory(budgetSection, rawTitle),
+      recordType: isCompleted ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
+      plannedAmount: budget,
+      disbursedAmount: isCompleted ? budget : 0,
+      status,
+      actionDate,
+      documentRef: '',
+      note: keyIssue,
+      updatedAt: now,
+      budgetSection,
+      outputName,
+      itemNo,
+      parentTitle: '',
+      venue: '',
+      isCompleted,
+      approvalStatus: currentState || 'ตรวจสอบภายใน',
+      sentFromPlanDate: receivedDate,
+      targetQuarter: defaultQuarter,
+      scheduleText: receivedDate ? `รับเรื่อง ${receivedDate}` : '',
+      targetGroup: '',
+      outcomeSummary: nextStep ? `ขั้นตอนต่อไป: ${nextStep}` : '',
+      receivedDate,
+      keyIssue,
+      nextStep,
+      dataAsOf: dataAsOf || undefined,
+      executiveNote:
+        keyIssue && nextStep
+          ? `${keyIssue} → ${nextStep}`
+          : keyIssue || nextStep || '',
+    };
+
+    const resolved = resolveTrackingDetails(baseRecord);
+    records.push({
+      ...baseRecord,
+      trackingStage: resolved.stage,
+      progressPct: resolved.progressPct,
+      riskLevel: resolved.riskLevel,
+    });
+  }
+
+  return records;
+}
+
 export function parseOperationalPlanCSV(
   rawText: string,
   fiscalYear: FiscalYear,
   units: DepartmentUnit[] = DEFAULT_UNITS
 ): BudgetRecord[] {
   const matrix = parseCsvMatrix(rawText);
+  const approvalRecords = parseProjectApprovalStatusMatrix(matrix, fiscalYear, units);
+  if (approvalRecords.length > 0) return approvalRecords;
   return parseOperationalPlanMatrix(matrix, fiscalYear, units);
 }
 
