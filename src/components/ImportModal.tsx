@@ -167,8 +167,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
   const previewStats = useMemo(() => {
     const totalPlanned = parsedPreview.records.reduce((s, r) => s + r.plannedAmount, 0);
     const totalDisbursed = parsedPreview.records.reduce((s, r) => s + r.disbursedAmount, 0);
+    const totalRemaining = totalPlanned - totalDisbursed;
     const completedCount = parsedPreview.records.filter((r) => r.isCompleted).length;
-    return { totalPlanned, totalDisbursed, completedCount };
+    return { totalPlanned, totalDisbursed, totalRemaining, completedCount };
   }, [parsedPreview.records]);
 
   const currentHeaders = useMemo(() => {
@@ -449,6 +450,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       <strong className="font-mono-num text-rose-600 dark:text-rose-300">
                         ฿{formatCurrencyTHB(previewStats.totalDisbursed, true)}
                       </strong>{' '}
+                      · คงเหลือ{' '}
+                      <strong className="font-mono-num text-emerald-700 dark:text-emerald-300">
+                        ฿{formatCurrencyTHB(previewStats.totalRemaining, true)}
+                      </strong>{' '}
                       · แล้วเสร็จ {previewStats.completedCount} รายการ
                     </span>
                   </div>
@@ -493,6 +498,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                           <th className="px-3 py-2 whitespace-nowrap">วันที่ / ไตรมาส</th>
                           <th className="px-3 py-2 text-right whitespace-nowrap">งบแผน (฿)</th>
                           <th className="px-3 py-2 text-right whitespace-nowrap">เบิกจ่าย (฿)</th>
+                          <th className="px-3 py-2 text-right whitespace-nowrap">คงเหลือ (฿)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -523,6 +529,9 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                             </td>
                             <td className="px-3 py-2 text-right font-mono-num font-medium text-rose-600 dark:text-rose-300 whitespace-nowrap">
                               {formatCurrencyTHB(r.disbursedAmount, true)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono-num font-medium text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                              {formatCurrencyTHB(r.plannedAmount - r.disbursedAmount, true)}
                             </td>
                           </tr>
                         ))}

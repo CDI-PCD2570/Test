@@ -18,6 +18,11 @@ import {
 } from '../types/budget';
 import {
   inferCategory,
+  isDisbursedHeader,
+  isPercentHeader,
+  isRemainingHeader,
+  isSummaryTotalRow,
+  isTitleLikeHeader,
   normalizeQuarterLabel,
   normalizeSentDate,
   parseAmount,
@@ -25,6 +30,8 @@ import {
   parseProjectApprovalStatusMatrix,
   parseThaiShortDateToIso,
   quarterToIsoDate,
+  reconcileBudgetAmounts,
+  roundCurrency,
   toArabicDigits,
 } from './csvImporter';
 
@@ -42,6 +49,7 @@ export type ImportColumnField =
   | 'title'
   | 'plannedAmount'
   | 'disbursedAmount'
+  | 'remainingAmount'
   | 'venue'
   | 'isCompleted'
   | 'approvalStatus'
@@ -78,6 +86,7 @@ export const IMPORT_FIELD_LABELS: Array<{ key: ImportColumnField; label: string;
   { key: 'unitName', label: 'กลุ่มงาน / หน่วยงาน' },
   { key: 'plannedAmount', label: 'งบประมาณตามแผน (บาท)' },
   { key: 'disbursedAmount', label: 'เบิกจ่ายจริง (บาท)' },
+  { key: 'remainingAmount', label: 'งบประมาณคงเหลือ (บาท)' },
   { key: 'itemNo', label: 'ที่ / ลำดับข้อ' },
   { key: 'approvalStatus', label: 'สถานะปัจจุบัน / สถานะขออนุมัติ' },
   { key: 'receivedDate', label: 'วันที่รับเรื่อง' },
@@ -213,7 +222,9 @@ function parseLooseTextLinesToMatrix(lines: string[]): string[][] {
     }
 
     let amount = '';
-    const amtMatch = working.match(/^(.*?)\s+([\d,]+(?:\.\d{1,2})?)\s*(?:บาท|฿)?$/);
+    const amtMatch = working.match(
+      /^(.*?)\s+([\d,๐-๙]+(?:\.\d{1,2})?(?:\.-)?)\s*(?:ล้านบาท|ล้าน|ลบ\.?|พันบาท|พัน|บาท|฿)?$/
+    );
     if (amtMatch && amtMatch[1].trim().length > 2) {
       working = amtMatch[1].trim();
       amount = amtMatch[2];
@@ -407,8 +418,8 @@ function extractSpreadsheetSources(buffer: ArrayBuffer, ext: string): ExtractedS
         if (cell.v instanceof Date) {
           formatted = formatExcelCellValue(cell.v);
         } else if (cell.t === 'n' && typeof cell.v === 'number') {
-          // Preserve exact numeric value (unless formatted as a date string in Excel)
-          if (cell.w && /\d+[/-]\d+[/-]\d+/.test(cell.w)) {
+          // Preserve date/percentage formatted strings so they are not misread as Baht decimals
+          if (cell.w && (/\d+[./-]\d+[./-]\d+/.test(cell.w) || cell.w.includes('%'))) {
             formatted = toArabicDigits(cell.w).trim();
           } else {
             formatted = Number.isFinite(cell.v) ? String(cell.v) : '';
@@ -748,14 +759,32 @@ function normalizeJsonObjectsToRecords(objects: Record<string, unknown>[]): {
       ? resolveUnitByLabel(rawUnitName, DEFAULT_UNITS)
       : DEFAULT_UNITS.find((u) => u.id === o.unitId) || DEFAULT_UNITS[0];
 
-    const plannedAmt =
+    const rawPlanned =
       typeof o.plannedAmount === 'number'
-        ? o.plannedAmount
+        ? roundCurrency(o.plannedAmount)
         : parseAmount(String(o.plannedAmount ?? '0'));
-    const disbursedAmt =
+    const rawDisbursed =
       typeof o.disbursedAmount === 'number'
-        ? o.disbursedAmount
+        ? roundCurrency(o.disbursedAmount)
         : parseAmount(String(o.disbursedAmount ?? '0'));
+    const hasRemainingJson = 'remainingAmount' in o && o.remainingAmount !== undefined && o.remainingAmount !== null && String(o.remainingAmount).trim() !== '';
+    const rawRemaining =
+      typeof o.remainingAmount === 'number'
+        ? roundCurrency(o.remainingAmount)
+        : parseAmount(String(o.remainingAmount ?? '0'));
+
+    const plannedAmt =
+      rawPlanned > 0
+        ? rawPlanned
+        : hasRemainingJson
+          ? roundCurrency(Math.max(0, rawDisbursed) + Math.max(0, rawRemaining))
+          : Math.max(0, rawDisbursed);
+    const disbursedAmt =
+      rawDisbursed > 0
+        ? rawDisbursed
+        : hasRemainingJson && rawPlanned > 0 && rawRemaining <= rawPlanned && String(o.disbursedAmount ?? '').trim() === ''
+          ? roundCurrency(rawPlanned - rawRemaining)
+          : Math.max(0, rawDisbursed);
 
     const rawTrackingStage =
       typeof o.trackingStage === 'string' ? mapLegacyStage(o.trackingStage) : undefined;
@@ -969,13 +998,19 @@ export function detectHeaderRowIndex(matrix: string[][]): number {
     'กลุ่มงาน',
     'หน่วยงาน',
     'งบประมาณ',
+    'จัดสรร',
     'จำนวนเงิน',
     'เบิกจ่าย',
+    'ใช้จ่าย',
+    'คงเหลือ',
+    'เหลือจ่าย',
     'สถานที่',
     'ไตรมาส',
     'สถานะ',
     'project',
     'budget',
+    'disbursed',
+    'remaining',
     'unit',
     'title',
     'amount',
@@ -1027,12 +1062,57 @@ export function suggestColumnMapping(headers: string[]): ColumnMapping {
     (h) => h.includes('กลุ่มงาน') && !h.includes('รับคืน'),
     (h) => h.includes('หน่วยงาน') || h.includes('สังกัด') || h.includes('ผู้รับผิดชอบ') || h.includes('unit') || h.includes('department') || h.includes('division'),
   ]);
-  pick('plannedAmount', [
-    (h) => h.includes('งบประมาณตามแผน') || h === 'งบประมาณ',
-    (h) => h.includes('งบประมาณ') || h.includes('แผนงบ') || h.includes('วงเงิน') || h.includes('งบจัดสรร') || h.includes('จำนวนเงิน') || h.includes('budget') || h.includes('planned') || h.includes('amount'),
-  ]);
   pick('disbursedAmount', [
-    (h) => h.includes('เบิกจ่ายจริง') || h.includes('เบิกจ่าย') || h.includes('ใช้จ่าย') || h.includes('disbursed') || h.includes('spent') || h.includes('actual'),
+    (h) =>
+      !isPercentHeader(h) &&
+      !isRemainingHeader(h) &&
+      !isTitleLikeHeader(h) &&
+      (h.includes('เบิกจ่ายจริง') ||
+        h.includes('ยอดเบิกจ่าย') ||
+        h === 'เบิกจ่าย' ||
+        h === 'ใช้จ่าย' ||
+        h === 'งบเบิกจ่าย' ||
+        h === 'งบประมาณเบิกจ่าย'),
+    (h) =>
+      !isPercentHeader(h) &&
+      !isRemainingHeader(h) &&
+      !isTitleLikeHeader(h) &&
+      (isDisbursedHeader(h) || h === 'actual'),
+  ]);
+  pick('remainingAmount', [
+    (h) =>
+      !isPercentHeader(h) &&
+      !isTitleLikeHeader(h) &&
+      (h.includes('งบประมาณคงเหลือ') ||
+        h.includes('งบคงเหลือ') ||
+        h.includes('ยอดคงเหลือ') ||
+        h === 'คงเหลือ'),
+    (h) => !isPercentHeader(h) && !isTitleLikeHeader(h) && isRemainingHeader(h),
+  ]);
+  pick('plannedAmount', [
+    (h) =>
+      !isPercentHeader(h) &&
+      !isDisbursedHeader(h) &&
+      !isRemainingHeader(h) &&
+      !isTitleLikeHeader(h) &&
+      (h.includes('งบประมาณตามแผน') ||
+        h.includes('งบจัดสรร/แผนงบ') ||
+        h === 'งบประมาณ' ||
+        h === 'งบประมาณ (บาท)'),
+    (h) =>
+      !isPercentHeader(h) &&
+      !isDisbursedHeader(h) &&
+      !isRemainingHeader(h) &&
+      !isTitleLikeHeader(h) &&
+      (h.includes('งบประมาณ') ||
+        h.includes('แผนงบ') ||
+        h.includes('วงเงิน') ||
+        h.includes('จัดสรร') ||
+        h.includes('ตั้งต้น') ||
+        h.includes('จำนวนเงิน') ||
+        h.includes('budget') ||
+        h.includes('planned') ||
+        h.includes('amount')),
   ]);
   pick('itemNo', [
     (h) => h === 'ที่' || h.startsWith('ที่/') || h.includes('ลำดับ') || h === 'ข้อ' || h === 'no' || h === 'item',
@@ -1063,7 +1143,7 @@ function normalizeIsoOrThaiDate(raw: string, fallbackIso: string): string {
   return parseThaiShortDateToIso(toArabicDigits(raw || '').trim(), fallbackIso);
 }
 
-function parseBoolCompleted(raw: string, statusText: string, disbursedAmt: number): boolean {
+function parseExplicitCompleted(raw: string, statusText: string): boolean {
   const up = toArabicDigits(raw || '').trim().toUpperCase();
   if (
     up === 'TRUE' ||
@@ -1084,7 +1164,7 @@ function parseBoolCompleted(raw: string, statusText: string, disbursedAmt: numbe
   ) {
     return true;
   }
-  return !raw && disbursedAmt > 0;
+  return false;
 }
 
 function normalizeRecordStatus(raw: string, isCompleted: boolean): RecordStatus {
@@ -1224,32 +1304,40 @@ export function buildRecordsFromSource(
 
     const rawTitle = getCell(row, 'title').replace(/\s*\n+\s*/g, ' ').trim();
     const rawItem = toArabicDigits(getCell(row, 'itemNo'));
-    const plannedAmt = parseAmount(getCell(row, 'plannedAmount'));
-    const disbursedRawAmt = parseAmount(getCell(row, 'disbursedAmount'));
+    const unitRaw = getCell(row, 'unitName');
+    const plannedRawText = getCell(row, 'plannedAmount');
+    const disbursedRawText = getCell(row, 'disbursedAmount');
+    const remainingRawText = getCell(row, 'remainingAmount');
+    const plannedAmt = parseAmount(plannedRawText);
+    const disbursedRawAmt = parseAmount(disbursedRawText);
+    const remainingRawAmt = parseAmount(remainingRawText);
 
-    // Skip footer summary rows
-    if (
-      rawTitle.startsWith('สรุปกรอบงบประมาณ') ||
-      rawItem.startsWith('สรุปกรอบงบประมาณ') ||
-      rawTitle === 'รวมทั้งหมด' ||
-      rawTitle.startsWith('รวมทั้งสิ้น')
-    ) {
+    // Stop at exported footer summary block, skip any subtotal/total rows so numbers don't double-count
+    if (rawTitle.startsWith('สรุปกรอบงบประมาณ') || rawItem.startsWith('สรุปกรอบงบประมาณ')) {
       break;
+    }
+    if (isSummaryTotalRow(rawItem, unitRaw, rawTitle)) {
+      continue;
     }
 
     // Fallback: if no title column mapped, find longest non-numeric text cell in row
     const title =
       rawTitle ||
-      row.find((c) => c.trim().length > 2 && !/^[\d,.\s๐-๙]+$/.test(c.trim()))?.trim() ||
+      row.find((c) => c.trim().length > 2 && !/^[\d,.\s๐-๙-]+$/.test(c.trim()))?.trim() ||
       '';
-    if (!title) continue;
+    if (!title || isSummaryTotalRow(title)) continue;
 
     // Skip pure section/output banner lines with 0 budget when mapping custom tables
-    if (!rawItem && !getCell(row, 'unitName') && plannedAmt === 0 && disbursedRawAmt === 0) {
+    if (
+      !rawItem &&
+      !unitRaw &&
+      plannedAmt === 0 &&
+      disbursedRawAmt === 0 &&
+      remainingRawAmt === 0
+    ) {
       if (title.startsWith('งบ') || title.startsWith('ผลผลิตที่')) continue;
     }
 
-    const unitRaw = getCell(row, 'unitName');
     const resolvedUnit = unitRaw ? resolveUnitByLabel(unitRaw, units) : units[0];
     const budgetSection =
       getCell(row, 'budgetSection') || (title.includes('งบอบรม') ? 'งบฝึกอบรม' : 'งบดำเนินงาน');
@@ -1270,11 +1358,21 @@ export function buildRecordsFromSource(
     const completedRaw = getCell(row, 'isCompleted');
     const rawStatus = getCell(row, 'status') || approvalStatus;
 
-    const isCompleted = parseBoolCompleted(completedRaw, rawStatus, disbursedRawAmt);
+    const explicitCompleted = parseExplicitCompleted(completedRaw, rawStatus);
+    const reconciled = reconcileBudgetAmounts({
+      hasPlannedCol: mapping.plannedAmount !== undefined,
+      hasDisbursedCol: mapping.disbursedAmount !== undefined,
+      hasRemainingCol: mapping.remainingAmount !== undefined,
+      plannedRaw: plannedRawText,
+      disbursedRaw: disbursedRawText,
+      remainingRaw: remainingRawText,
+      explicitCompleted,
+      statusText: rawStatus,
+    });
+    const isCompleted = reconciled.isCompleted;
     const status = normalizeRecordStatus(rawStatus, isCompleted);
-    const finalDisbursed =
-      disbursedRawAmt > 0 ? disbursedRawAmt : isCompleted ? plannedAmt : 0;
-    const finalPlanned = plannedAmt > 0 ? plannedAmt : finalDisbursed;
+    const finalDisbursed = reconciled.disbursedAmount;
+    const finalPlanned = reconciled.plannedAmount;
     const fallbackDate = quarterToIsoDate(targetQuarter, fiscalYear);
     const actionDate = normalizeIsoOrThaiDate(
       getCell(row, 'actionDate'),

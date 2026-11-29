@@ -120,10 +120,87 @@ const THAI_MONTH_INDEX_MAP: Array<[string, string]> = [
   ['ธค', '12'],
 ];
 
+export function roundCurrency(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round(n * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function isPercentHeader(header: string): boolean {
+  const h = (header || '').toLowerCase();
+  return (
+    h.includes('%') ||
+    h.includes('ร้อยละ') ||
+    h.includes('อัตรา') ||
+    h.includes('สัดส่วน') ||
+    h.includes('ความก้าวหน้า') ||
+    h.includes('percent') ||
+    h.includes('pct') ||
+    h.includes('ratio')
+  );
+}
+
+export function isDisbursedHeader(header: string): boolean {
+  const h = (header || '').toLowerCase();
+  return (
+    h.includes('เบิกจ่าย') ||
+    h.includes('ใช้จ่าย') ||
+    h.includes('จ่ายจริง') ||
+    h.includes('disbursed') ||
+    h.includes('spent')
+  );
+}
+
+export function isRemainingHeader(header: string): boolean {
+  const h = (header || '').toLowerCase();
+  return (
+    h.includes('คงเหลือ') ||
+    h.includes('เหลือจ่าย') ||
+    h.includes('remaining') ||
+    h.includes('balance')
+  );
+}
+
+export function isTitleLikeHeader(header: string): boolean {
+  const h = (header || '').toLowerCase();
+  return (
+    h.includes('แผนงานงบประมาณ') ||
+    h.includes('โครงการ') ||
+    h.includes('กิจกรรม')
+  );
+}
+
+export function isSummaryTotalRow(...cells: string[]): boolean {
+  for (const raw of cells) {
+    const t = toArabicDigits(String(raw ?? '')).replace(/\s+/g, ' ').trim();
+    if (!t) continue;
+    if (
+      /^(?:รวม|รวมทั้งสิ้น|รวมทั้งหมด|รวมงบประมาณ|รวมงบ|รวมยอด|ยอดรวม|รวมเป็นเงิน|สรุปรวม|สรุปยอด|รวมทั้งโครงการ|total|grand total|subtotal)$/i.test(
+        t
+      ) ||
+      /^(?:รวมทั้งสิ้น|รวมทั้งหมด|รวมงบประมาณ|รวมงบดำเนินงาน|รวมงบฝึกอบรม|รวมยอด|ยอดรวม|รวมเป็นเงิน|รวมหมวด|รวมแผนงาน|รวมผลผลิต|สรุปกรอบงบประมาณ|grand total|subtotal)(?:[\s:：]|$)/i.test(
+        t
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseAmount(raw: string): number {
   let text = toArabicDigits(String(raw ?? '')).trim();
   if (!text) return 0;
-  if (/^[-–—]+$/.test(text) || /^(n\/a|none|null|ไม่มี)$/i.test(text)) {
+  if (
+    /^[-–—]+(?:\s*(?:บาท|thb|baht))?$/i.test(text) ||
+    /^(n\/a|none|null|ไม่มี)$/i.test(text) ||
+    /^#[A-Z0-9/!?]+$/i.test(text)
+  ) {
+    return 0;
+  }
+
+  // Standalone percentage values (e.g. "45%", "100.0 %") must never become Baht amounts
+  if (/^[-+]?[\d,.]+\s*%$/.test(text)) {
     return 0;
   }
 
@@ -134,22 +211,122 @@ function parseAmount(raw: string): number {
   }
 
   let multiplier = 1;
-  if (/(?:ล้านบาท|ล้าน|ลบ\.?)/.test(text)) {
+  if (/\d\s*(?:ล้านบาท|ล้าน|ลบ\.?)/.test(text)) {
     multiplier = 1_000_000;
-  } else if (/(?:พันบาท|พัน)/.test(text)) {
+  } else if (/\d\s*(?:พันบาท|พัน)/.test(text)) {
     multiplier = 1_000;
   }
 
   const cleaned = text
     .replace(/(?:ล้านบาท|ล้าน|ลบ\.?|พันบาท|พัน|บาท|thb|baht)/gi, '')
+    .replace(/\.-/g, '')
     .replace(/[,฿$\s]/g, '');
 
   const match = cleaned.match(/[-+]?\d+(?:\.\d+)?/);
   if (!match) return 0;
   const n = parseFloat(match[0]);
   if (!Number.isFinite(n)) return 0;
-  const value = n * multiplier;
+  const value = roundCurrency(n * multiplier);
+  if (value === 0) return 0;
   return isNegative ? -Math.abs(value) : value;
+}
+
+export interface ReconcileBudgetInput {
+  hasPlannedCol: boolean;
+  hasDisbursedCol: boolean;
+  hasRemainingCol: boolean;
+  plannedRaw: string;
+  disbursedRaw: string;
+  remainingRaw: string;
+  explicitCompleted: boolean;
+  statusText?: string;
+}
+
+export function reconcileBudgetAmounts(input: ReconcileBudgetInput): {
+  plannedAmount: number;
+  disbursedAmount: number;
+  isCompleted: boolean;
+} {
+  const isCellFilled = (raw: string): boolean => {
+    const t = toArabicDigits(String(raw ?? '')).trim();
+    if (!t || /^(n\/a|none|null|ไม่มี|#n\/a|#value!|#ref!|#div\/0!|#name\?|#num!)$/i.test(t)) {
+      return false;
+    }
+    return true;
+  };
+
+  const hasPlannedVal = input.hasPlannedCol && isCellFilled(input.plannedRaw);
+  const hasDisbursedVal = input.hasDisbursedCol && isCellFilled(input.disbursedRaw);
+  const hasRemainingVal = input.hasRemainingCol && isCellFilled(input.remainingRaw);
+
+  const rawPlanned = hasPlannedVal ? Math.max(0, parseAmount(input.plannedRaw)) : 0;
+  const rawDisbursed = hasDisbursedVal ? Math.max(0, parseAmount(input.disbursedRaw)) : 0;
+  const rawRemaining = hasRemainingVal ? Math.max(0, parseAmount(input.remainingRaw)) : 0;
+
+  let plannedAmount = rawPlanned;
+  let disbursedAmount = rawDisbursed;
+
+  if (plannedAmount > 0) {
+    if (hasDisbursedVal && rawDisbursed > 0) {
+      disbursedAmount = rawDisbursed;
+    } else if (hasDisbursedVal && !hasRemainingVal) {
+      disbursedAmount = 0;
+    } else if (hasDisbursedVal && hasRemainingVal) {
+      const trimmedDisb = toArabicDigits(input.disbursedRaw).trim();
+      if (!trimmedDisb && rawRemaining <= plannedAmount) {
+        disbursedAmount = roundCurrency(Math.max(0, plannedAmount - rawRemaining));
+      } else {
+        disbursedAmount = 0;
+      }
+    } else if (!hasDisbursedVal && hasRemainingVal) {
+      if (rawRemaining <= plannedAmount) {
+        disbursedAmount = roundCurrency(Math.max(0, plannedAmount - rawRemaining));
+      } else {
+        disbursedAmount = 0;
+      }
+    } else {
+      disbursedAmount = input.explicitCompleted ? plannedAmount : 0;
+    }
+  } else if (hasDisbursedVal && hasRemainingVal) {
+    plannedAmount = roundCurrency(rawDisbursed + rawRemaining);
+    disbursedAmount = rawDisbursed;
+  } else if (hasRemainingVal) {
+    plannedAmount = rawRemaining;
+    disbursedAmount = 0;
+  } else if (hasDisbursedVal) {
+    plannedAmount = rawDisbursed;
+    disbursedAmount = rawDisbursed;
+  } else {
+    plannedAmount = 0;
+    disbursedAmount = 0;
+  }
+
+  plannedAmount = roundCurrency(plannedAmount);
+  disbursedAmount = roundCurrency(disbursedAmount);
+
+  const st = (input.statusText || '').trim();
+  const statusIndicatesDone =
+    st.includes('เรียบร้อย') ||
+    st.includes('เบิกจ่ายแล้ว') ||
+    st.includes('เสร็จสิ้น') ||
+    st.includes('เสร็จสมบูรณ์');
+  const statusIndicatesNotDone =
+    st.includes('ชะลอ') ||
+    st.includes('ยกเลิก') ||
+    st.includes('อยู่ระหว่าง') ||
+    st.includes('วางแผน') ||
+    st.includes('รอดำเนินการ') ||
+    st.includes('รับคืน') ||
+    st.includes('แก้ไข') ||
+    st.includes('ตรวจสอบ') ||
+    st.includes('เสนอ');
+
+  const isCompleted =
+    input.explicitCompleted ||
+    statusIndicatesDone ||
+    (!statusIndicatesNotDone && plannedAmount > 0 && disbursedAmount >= plannedAmount);
+
+  return { plannedAmount, disbursedAmount, isCompleted };
 }
 
 function inferCategory(budgetSection: string, title: string): ExpenseCategory {
@@ -257,6 +434,9 @@ interface RawParsedCsvRow {
   unitRaw: string;
   projectText: string;
   budget: number;
+  budgetRaw: string;
+  disbursedRaw: string;
+  remainingRaw: string;
   venue: string;
   completedRaw: string;
   approvalStatus: string;
@@ -305,19 +485,41 @@ export function parseOperationalPlanMatrix(
     return [];
   }
 
-  const findCol = (predicates: Array<(h: string) => boolean>, fallback: number): number => {
+  const findCol = (predicates: Array<(h: string, idx: number) => boolean>, fallback: number): number => {
     for (const pred of predicates) {
-      const idx = headerRow.findIndex((h) => pred(h));
+      const idx = headerRow.findIndex((h, i) => pred(h, i));
       if (idx !== -1) return idx;
     }
-    return fallback < headerRow.length ? fallback : -1;
+    return fallback >= 0 && fallback < headerRow.length ? fallback : -1;
   };
+
+  const projectTextCol = findCol(
+    [(h) => h === 'โครงการ', (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ') && !h.includes('หลัก'), (h) => h.includes('กิจกรรม')],
+    2
+  );
 
   const colIdx = {
     itemNo: findCol([(h) => h === 'ที่', (h) => h.startsWith('ที่/'), (h) => h.includes('ลำดับ')], 0),
     unitRaw: findCol([(h) => h.includes('กลุ่มงาน') && !h.includes('รับคืน'), (h) => h.includes('หน่วยงาน')], 1),
-    projectText: findCol([(h) => h === 'โครงการ', (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ') && !h.includes('หลัก'), (h) => h.includes('กิจกรรม')], 2),
-    budget: findCol([(h) => h.includes('งบประมาณ'), (h) => h.includes('วงเงิน'), (h) => h.includes('จำนวนเงิน')], 3),
+    projectText: projectTextCol,
+    budget: findCol(
+      [
+        (h, i) => i !== projectTextCol && !isPercentHeader(h) && !isDisbursedHeader(h) && !isRemainingHeader(h) && !isTitleLikeHeader(h) && (h.includes('งบประมาณ') || h.includes('วงเงิน') || h.includes('จัดสรร') || h.includes('จำนวนเงิน')),
+      ],
+      3
+    ),
+    disbursed: findCol(
+      [
+        (h, i) => i !== projectTextCol && !isPercentHeader(h) && !isRemainingHeader(h) && isDisbursedHeader(h),
+      ],
+      -1
+    ),
+    remaining: findCol(
+      [
+        (h, i) => i !== projectTextCol && !isPercentHeader(h) && isRemainingHeader(h),
+      ],
+      -1
+    ),
     venue: findCol([(h) => h.includes('สถานที่'), (h) => h.includes('พื้นที่')], 4),
     completedRaw: findCol([(h) => h.includes('ดำเนินการเรียบร้อย'), (h) => h.includes('แล้วเสร็จ')], 5),
     approvalStatus: findCol([(h) => h.includes('ขออนุมัติ'), (h) => h.includes('สถานะขอ')], 6),
@@ -355,7 +557,10 @@ export function parseOperationalPlanMatrix(
     const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
     const unitRaw = getCell(cols, colIdx.unitRaw);
     const projectText = getCell(cols, colIdx.projectText);
-    const budget = parseAmount(getCell(cols, colIdx.budget));
+    const budgetRaw = getCell(cols, colIdx.budget);
+    const disbursedRaw = getCell(cols, colIdx.disbursed);
+    const remainingRaw = getCell(cols, colIdx.remaining);
+    const budget = parseAmount(budgetRaw);
     const venue = getCell(cols, colIdx.venue);
     const completedRaw = getCell(cols, colIdx.completedRaw).toUpperCase();
     const approvalStatus = getCell(cols, colIdx.approvalStatus);
@@ -365,10 +570,14 @@ export function parseOperationalPlanMatrix(
     const targetGroup = getCell(cols, colIdx.targetGroup);
     const outcomeSummary = getCell(cols, colIdx.outcomeSummary);
 
-    if (!projectText && budget === 0) continue;
+    if (!projectText && budget === 0 && !disbursedRaw && !remainingRaw) continue;
     // Stop if reaching exported summary footer
     if (projectText.startsWith('สรุปกรอบงบประมาณ') || itemNo.startsWith('สรุปกรอบงบประมาณ')) {
       break;
+    }
+    // Skip subtotal / total summary rows so budgets are never double-counted
+    if (isSummaryTotalRow(itemNo, unitRaw, projectText)) {
+      continue;
     }
 
     // Detect Section header rows ("งบดำเนินงาน", "งบฝึกอบรม", etc.)
@@ -403,6 +612,9 @@ export function parseOperationalPlanMatrix(
       unitRaw,
       projectText: subMatch ? subMatch[2].trim() : projectText,
       budget,
+      budgetRaw,
+      disbursedRaw,
+      remainingRaw,
       venue,
       completedRaw,
       approvalStatus: approvalStatus || currentParentApproval,
@@ -459,14 +671,27 @@ export function parseOperationalPlanMatrix(
     const topPrefix = row.subItemNo.split('.')[0];
     const parentInfo = parentTitlesByPrefix.get(`${row.section}::${row.output}::${topPrefix}`);
     const isSubActivity = !row.itemNo && !row.unitRaw;
-    const isCompleted =
+    const explicitCompleted =
       row.completedRaw === 'TRUE' ||
       row.completedRaw === 'YES' ||
+      row.completedRaw === '1' ||
       row.completedRaw === 'ใช่' ||
       row.completedRaw.includes('เรียบร้อย') ||
       row.completedRaw.includes('เสร็จ') ||
       row.completedRaw === '✓';
 
+    const reconciled = reconcileBudgetAmounts({
+      hasPlannedCol: colIdx.budget !== -1,
+      hasDisbursedCol: colIdx.disbursed !== -1,
+      hasRemainingCol: colIdx.remaining !== -1,
+      plannedRaw: row.budgetRaw,
+      disbursedRaw: row.disbursedRaw,
+      remainingRaw: row.remainingRaw,
+      explicitCompleted,
+      statusText: row.approvalStatus,
+    });
+
+    const isCompleted = reconciled.isCompleted;
     const status: RecordStatus = isCompleted
       ? 'ดำเนินการเรียบร้อยแล้ว'
       : row.approvalStatus.includes('รับคืน') || row.sentFromPlanDate
@@ -487,8 +712,8 @@ export function parseOperationalPlanMatrix(
       title: row.projectText,
       category: inferCategory(row.section, row.projectText),
       recordType: isCompleted ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
-      plannedAmount: row.budget,
-      disbursedAmount: isCompleted ? row.budget : 0,
+      plannedAmount: reconciled.plannedAmount,
+      disbursedAmount: reconciled.disbursedAmount,
       status,
       actionDate: quarterToIsoDate(row.targetQuarter, fiscalYear),
       documentRef: '',
@@ -564,25 +789,57 @@ export function parseProjectApprovalStatusMatrix(
   }
 
   const headerRow = matrix[headerIdx].map((c) => (c || '').replace(/\s+/g, ' ').trim());
-  const findCol = (predicates: Array<(h: string) => boolean>, fallback: number): number => {
+  const findCol = (predicates: Array<(h: string, idx: number) => boolean>, fallback: number): number => {
     for (const pred of predicates) {
-      const idx = headerRow.findIndex((h) => pred(h));
+      const idx = headerRow.findIndex((h, i) => pred(h, i));
       if (idx !== -1) return idx;
     }
-    return fallback < headerRow.length ? fallback : -1;
+    return fallback >= 0 && fallback < headerRow.length ? fallback : -1;
   };
+
+  const titleCol = findCol(
+    [
+      (h) => h.includes('แผนงานงบประมาณ'),
+      (h) => h.includes('โครงการ'),
+      (h) => h.includes('กิจกรรม'),
+    ],
+    1
+  );
 
   const colIdx = {
     itemNo: findCol([(h) => h === 'ที่', (h) => h.includes('ลำดับ')], 0),
-    title: findCol(
+    title: titleCol,
+    budget: findCol(
       [
-        (h) => h.includes('แผนงานงบประมาณ'),
-        (h) => h.includes('โครงการ'),
-        (h) => h.includes('กิจกรรม'),
+        (h, i) =>
+          i !== titleCol &&
+          !isPercentHeader(h) &&
+          !isDisbursedHeader(h) &&
+          !isRemainingHeader(h) &&
+          !isTitleLikeHeader(h) &&
+          (h.includes('งบประมาณ') || h.includes('วงเงิน') || h.includes('จัดสรร') || h.includes('จำนวนเงิน')),
       ],
-      1
+      2
     ),
-    budget: findCol([(h) => h.includes('งบประมาณ'), (h) => h.includes('วงเงิน')], 2),
+    disbursed: findCol(
+      [
+        (h, i) =>
+          i !== titleCol &&
+          !isPercentHeader(h) &&
+          !isRemainingHeader(h) &&
+          isDisbursedHeader(h),
+      ],
+      -1
+    ),
+    remaining: findCol(
+      [
+        (h, i) =>
+          i !== titleCol &&
+          !isPercentHeader(h) &&
+          isRemainingHeader(h),
+      ],
+      -1
+    ),
     unitRaw: findCol([(h) => h.includes('กลุ่มงาน'), (h) => h.includes('หน่วยงาน')], 3),
     receivedDate: findCol([(h) => h.includes('วันที่รับเรื่อง'), (h) => h.includes('รับเรื่อง')], 4),
     currentState: findCol([(h) => h.includes('สถานะปัจจุบัน'), (h) => h === 'สถานะ'], 5),
@@ -612,10 +869,15 @@ export function parseProjectApprovalStatusMatrix(
 
     const rawTitle = getCell(cols, colIdx.title).replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
     const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
-    const budget = parseAmount(getCell(cols, colIdx.budget));
+    const budgetRaw = getCell(cols, colIdx.budget);
+    const disbursedRaw = getCell(cols, colIdx.disbursed);
+    const remainingRaw = getCell(cols, colIdx.remaining);
     const unitRaw = getCell(cols, colIdx.unitRaw);
 
-    if (!rawTitle && budget === 0) continue;
+    if (isSummaryTotalRow(itemNo, unitRaw, rawTitle)) continue;
+
+    const budget = parseAmount(budgetRaw);
+    if (!rawTitle && budget === 0 && !disbursedRaw && !remainingRaw) continue;
     if (!rawTitle && !itemNo) continue;
 
     const receivedDate = toArabicDigits(getCell(cols, colIdx.receivedDate));
@@ -643,11 +905,25 @@ export function parseProjectApprovalStatusMatrix(
     const fallbackDate = quarterToIsoDate(defaultQuarter, fiscalYear);
     const actionDate = parseThaiShortDateToIso(receivedDate, fallbackDate);
 
-    const isCompleted =
+    const explicitCompleted =
       currentState.includes('เสร็จสิ้น') ||
+      currentState.includes('เสร็จสมบูรณ์') ||
       currentState.includes('เบิกจ่ายแล้ว') ||
       currentState.includes('เรียบร้อย');
     const isCancelled = currentState.includes('ชะลอ') || currentState.includes('ยกเลิก');
+
+    const reconciled = reconcileBudgetAmounts({
+      hasPlannedCol: colIdx.budget !== -1,
+      hasDisbursedCol: colIdx.disbursed !== -1,
+      hasRemainingCol: colIdx.remaining !== -1,
+      plannedRaw: budgetRaw,
+      disbursedRaw,
+      remainingRaw,
+      explicitCompleted,
+      statusText: currentState,
+    });
+
+    const isCompleted = isCancelled ? false : reconciled.isCompleted;
     const status: RecordStatus = isCancelled
       ? 'ชะลอ/ยกเลิก'
       : isCompleted
@@ -663,8 +939,8 @@ export function parseProjectApprovalStatusMatrix(
       title: rawTitle,
       category: inferCategory(budgetSection, rawTitle),
       recordType: isCompleted ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
-      plannedAmount: budget,
-      disbursedAmount: isCompleted ? budget : 0,
+      plannedAmount: reconciled.plannedAmount,
+      disbursedAmount: reconciled.disbursedAmount,
       status,
       actionDate,
       documentRef: '',

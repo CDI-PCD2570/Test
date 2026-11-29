@@ -16,7 +16,7 @@ import {
   resolveTrackingDetails,
   SheetConnectionInfo,
 } from '../types/budget';
-import { parseCsvMatrix } from '../utils/csvImporter';
+import { parseAmount, parseCsvMatrix, toArabicDigits } from '../utils/csvImporter';
 import { buildRecordsFromSource } from '../utils/universalImporter';
 
 export const TAB_CEILINGS = 'กรอบงบประมาณ';
@@ -119,11 +119,18 @@ export function computeContentHash(text: string): string {
 }
 
 function parseNumber(raw: unknown): number {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : 0;
   if (typeof raw !== 'string') return 0;
-  const cleaned = raw.replace(/[,฿\s]/g, '');
+  return parseAmount(raw);
+}
+
+function parsePercentValue(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = toArabicDigits(raw).replace(/[%,\s]/g, '');
+  if (!cleaned) return undefined;
   const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  return Number.isFinite(n) ? n : undefined;
 }
 
 function normalizeCategory(raw: string): ExpenseCategory {
@@ -277,7 +284,7 @@ function parseAppRecordsRows(matrix: string[][], fallbackYear: FiscalYear): Budg
       parsedStatus === 'เบิกจ่ายแล้ว';
 
     const rawProgress = String(row[28] ?? '').trim();
-    const parsedPct = rawProgress ? parseNumber(rawProgress) : undefined;
+    const parsedPct = parsePercentValue(rawProgress);
 
     const base: BudgetRecord = {
       id: String(row[0] || `rec-sheet-${idx + 1}`),
