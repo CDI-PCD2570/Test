@@ -24,7 +24,6 @@ interface SheetsModalProps {
   isSyncing: boolean;
   connection: SheetConnectionInfo | null;
   hasUnsyncedChanges: boolean;
-  defaultExpandAppsScript?: boolean;
   onClose: () => void;
   onConnectSheetId: (params: {
     inputUrlOrId: string;
@@ -59,7 +58,6 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
   isSyncing,
   connection,
   hasUnsyncedChanges,
-  defaultExpandAppsScript = false,
   onClose,
   onConnectSheetId,
   onUpdateSyncSettings,
@@ -79,25 +77,22 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    if (defaultExpandAppsScript) {
-      setShowAppsScriptHelp(true);
-    }
     if (connection) {
       setUrlInput(connection.spreadsheetId);
-      setTabNameInput(connection.tabName || 'Sheet1');
+      setTabNameInput(connection.tabName || '');
       setTitleInput(connection.spreadsheetTitle || '');
       setAppsScriptInput(connection.appsScriptUrl || '');
       setAutoSyncEnabled(connection.autoSyncEnabled ?? true);
       setPollIntervalSec(connection.pollIntervalSec ?? 15);
     } else {
       setUrlInput('');
-      setTabNameInput('Sheet1');
+      setTabNameInput('');
       setTitleInput('');
       setAppsScriptInput('');
       setAutoSyncEnabled(true);
       setPollIntervalSec(15);
     }
-  }, [connection, defaultExpandAppsScript, isOpen]);
+  }, [connection, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -249,33 +244,16 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                     htmlFor="sheet-tab-input"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-200"
                   >
-                    ชื่อแท็บชีตที่ต้องการเชื่อม/แก้ไข (ค่าเริ่มต้น: Sheet1)
+                    ชื่อแท็บชีต (ไม่บังคับ)
                   </label>
                   <input
                     id="sheet-tab-input"
                     type="text"
                     value={tabNameInput}
                     onChange={(e) => setTabNameInput(e.target.value)}
-                    placeholder="เช่น Sheet1 หรือ sheet 1"
+                    placeholder="เช่น แผนงานและเบิกจ่าย หรือ สถานะโครงการ 69"
                     className="mt-1.5 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
                   />
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className="text-slate-500 dark:text-slate-400">เลือกด่วน:</span>
-                    {['Sheet1', 'sheet 1', 'แผนงานและเบิกจ่าย'].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setTabNameInput(preset)}
-                        className={`rounded border px-2 py-0.5 font-medium transition-colors ${
-                          tabNameInput === preset
-                            ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
                 </div>
               </div>
 
@@ -345,23 +323,12 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
             <div className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span>
                       {connection.autoSyncEnabled
                         ? `เชื่อมต่อ Real-Time (ซิงค์ทุก ${connection.pollIntervalSec} วินาที)`
                         : 'เชื่อมต่อ Google Sheet ID แล้ว (โหมดซิงค์ด้วยตนเอง)'}
-                    </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                        connection.appsScriptUrl
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
-                      }`}
-                    >
-                      {connection.appsScriptUrl
-                        ? 'พร้อมอัปเดตแก้ไขกลับ Sheet ทันที'
-                        : 'โหมดอ่านอย่างเดียว (ยังไม่มี Apps Script URL)'}
                     </span>
                     {hasUnsyncedChanges && (
                       <span className="text-amber-700 dark:text-amber-300">
@@ -416,25 +383,10 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    const trimmedScript = appsScriptInput.trim();
-                    if (
-                      trimmedScript &&
-                      trimmedScript !== (connection.appsScriptUrl || '')
-                    ) {
-                      onUpdateSyncSettings({
-                        spreadsheetTitle: titleInput.trim() || connection.spreadsheetTitle,
-                        tabName: tabNameInput.trim() || undefined,
-                        appsScriptUrl: trimmedScript,
-                        autoSyncEnabled,
-                        pollIntervalSec,
-                      });
-                    }
-                    onPushToSheets();
-                  }}
-                  disabled={isSyncing || !appsScriptInput.trim()}
+                  onClick={onPushToSheets}
+                  disabled={isSyncing || !connection.appsScriptUrl}
                   title={
-                    !appsScriptInput.trim()
+                    !connection.appsScriptUrl
                       ? 'กรุณาระบุ Apps Script Web App URL ด้านล่างเพื่อส่งข้อมูลกลับขึ้น Sheet โดยไม่ต้อง Login'
                       : undefined
                   }
@@ -471,32 +423,16 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                       htmlFor="edit-sheet-tab"
                       className="block text-[11px] font-medium text-slate-700 dark:text-slate-200"
                     >
-                      ชื่อแท็บ (Tab Name — รองรับ Sheet1 / sheet 1)
+                      ชื่อแท็บ (Tab Name — เว้นว่างเพื่อใช้ค่าเริ่มต้น)
                     </label>
                     <input
                       id="edit-sheet-tab"
                       type="text"
                       value={tabNameInput}
                       onChange={(e) => setTabNameInput(e.target.value)}
-                      placeholder="เช่น Sheet1 หรือ sheet 1"
+                      placeholder="เช่น แผนงานและเบิกจ่าย"
                       className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
                     />
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
-                      {['Sheet1', 'sheet 1', 'แผนงานและเบิกจ่าย'].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setTabNameInput(preset)}
-                          className={`rounded border px-2 py-0.5 font-medium transition-colors ${
-                            tabNameInput === preset
-                              ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
-                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
                   </div>
                 </div>
 
