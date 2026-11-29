@@ -14,6 +14,7 @@ import {
   FolderOpen,
   Layers,
   MapPin,
+  PencilLine,
   Search,
   Trash2,
   Upload,
@@ -53,6 +54,7 @@ interface ProjectTrackingBoardProps {
     }
   ) => void;
   onToggleCompleted: (record: BudgetRecord) => void;
+  onEditRecord?: (record: BudgetRecord) => void;
   onDelete: (record: BudgetRecord) => void;
   onOpenImportModal: () => void;
   onOpenSheetsModal: () => void;
@@ -154,6 +156,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
   fiscalYear,
   onUpdateProjectTracking,
   onToggleCompleted,
+  onEditRecord,
   onDelete,
   onOpenImportModal,
   onOpenSheetsModal,
@@ -837,6 +840,17 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                     placeholder="บันทึกข้อสั่งการผู้บริหาร..."
                                     className="min-h-[32px] flex-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
                                   />
+                                  {onEditRecord && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditRecord(rec)}
+                                      title="แก้ไขข้อมูลรายการ"
+                                      className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                                    >
+                                      <PencilLine className="h-3.5 w-3.5" />
+                                      แก้ไข
+                                    </button>
+                                  )}
                                   {isLink && (
                                     <a
                                       href={rec.documentRef}

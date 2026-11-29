@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BudgetCharts } from './components/BudgetCharts';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { EditRecordModal } from './components/EditRecordModal';
 import { ExecutiveReport } from './components/ExecutiveReport';
 import { ImportModal } from './components/ImportModal';
 import { OffCanvasSidebar } from './components/OffCanvasSidebar';
@@ -177,7 +178,10 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [expandAppsScriptOnOpen, setExpandAppsScriptOnOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<BudgetRecord | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [remoteUpdatePending, setRemoteUpdatePending] = useState(false);
   const [systemRefreshKey, setSystemRefreshKey] = useState(0);
   const [connection, setConnection] = useState<SheetConnectionInfo | null>(() => {
@@ -226,6 +230,8 @@ export default function App() {
   connectionRef.current = connection;
   const isSyncingRef = useRef(isSyncing);
   isSyncingRef.current = isSyncing;
+  const lastLocalPushAtRef = useRef<number>(0);
+  const isPushingRef = useRef<boolean>(false);
 
   const showNotice = useCallback((type: NoticeBanner['type'], message: string) => {
     setNotice({ type, message });
@@ -404,6 +410,9 @@ export default function App() {
 
         if (opts.mode === 'background') {
           if (!connectionRef.current) return;
+          if (Date.now() - lastLocalPushAtRef.current < 8000 || isPushingRef.current) {
+            return;
+          }
           if (!hashChanged) {
             setConnection((prev) =>
               prev ? { ...prev, lastSyncedAt: nextConnection.lastSyncedAt } : null
@@ -507,21 +516,37 @@ export default function App() {
     performReadFromPublicSheet,
   ]);
 
-  // Debounced real-time push when Apps Script URL + autoSyncEnabled are configured
-  useEffect(() => {
-    if (!hasUnsyncedChanges || !connection?.appsScriptUrl || !connection.autoSyncEnabled) {
-      return;
-    }
+  const pushRecordsToConnectedSheet = useCallback(
+    async (
+      nextRecords: BudgetRecord[],
+      opts?: {
+        editedRecord?: BudgetRecord;
+        originalRecord?: { title?: string; itemNo?: string };
+        nextCeilings?: BudgetCeiling[];
+        nextUnits?: DepartmentUnit[];
+      }
+    ): Promise<{ ok: boolean; errorMessage?: string; updatedTab?: string }> => {
+      const conn = connectionRef.current;
+      if (!conn?.appsScriptUrl) {
+        return { ok: false };
+      }
 
-    const timer = window.setTimeout(async () => {
+      isPushingRef.current = true;
+      setIsSyncing(true);
       try {
-        const res = await pushViaAppsScript(connection.appsScriptUrl!, {
-          spreadsheetId: connection.spreadsheetId,
-          ceilings,
-          records,
-          units,
+        const res = await pushViaAppsScript(conn.appsScriptUrl, {
+          spreadsheetId: conn.spreadsheetId,
+          targetTabName: conn.tabName,
+          targetGid: conn.gid,
+          editedRecord: opts?.editedRecord,
+          originalRecord: opts?.originalRecord,
+          ceilings: opts?.nextCeilings ?? ceilings,
+          records: nextRecords,
+          units: opts?.nextUnits ?? units,
         });
+        lastLocalPushAtRef.current = Date.now();
         setHasUnsyncedChanges(false);
+        setRemoteUpdatePending(false);
         setConnection((prev) =>
           prev
             ? {
@@ -531,20 +556,41 @@ export default function App() {
               }
             : prev
         );
-      } catch {
-        // Keep hasUnsyncedChanges=true so user can retry manually
+        return { ok: true, updatedTab: res.updatedTab };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'ส่งข้อมูลขึ้น Google Sheet ไม่สำเร็จ';
+        return { ok: false, errorMessage: msg };
+      } finally {
+        isPushingRef.current = false;
+        setIsSyncing(false);
       }
-    }, 1200);
+    },
+    [ceilings, units]
+  );
+
+  // Debounced real-time push fallback when Apps Script URL + autoSyncEnabled are configured
+  useEffect(() => {
+    if (
+      !hasUnsyncedChanges ||
+      !connection?.appsScriptUrl ||
+      !connection.autoSyncEnabled ||
+      isPushingRef.current
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      if (isPushingRef.current) return;
+      await pushRecordsToConnectedSheet(records);
+    }, 1500);
 
     return () => window.clearTimeout(timer);
   }, [
-    ceilings,
     connection?.appsScriptUrl,
     connection?.autoSyncEnabled,
-    connection?.spreadsheetId,
     hasUnsyncedChanges,
+    pushRecordsToConnectedSheet,
     records,
-    units,
   ]);
 
   const handleConnectSheetId = async (params: {
@@ -582,11 +628,13 @@ export default function App() {
     appsScriptUrl?: string;
     spreadsheetTitle?: string;
   }) => {
-    if (!connection) return;
+    const current = connectionRef.current;
+    if (!current) return;
     const updated: SheetConnectionInfo = {
-      ...connection,
+      ...current,
       ...patch,
     };
+    connectionRef.current = updated;
     setConnection(updated);
     showNotice('success', 'บันทึกการตั้งค่าการซิงค์ Real-Time เรียบร้อยแล้ว');
   };
@@ -630,43 +678,29 @@ export default function App() {
   };
 
   const handlePushToSheets = async () => {
-    if (!connection) {
+    const current = connectionRef.current;
+    if (!current) {
       setSheetsModalOpen(true);
       return;
     }
-    if (!connection.appsScriptUrl) {
+    if (!current.appsScriptUrl) {
       showNotice(
         'info',
         'กรุณาเพิ่ม Google Apps Script Web App URL ในหน้าตั้งค่า Google Sheet ID เพื่อเปิดใช้งานการเขียนข้อมูลกลับขึ้น Sheet โดยไม่ต้อง Login'
       );
+      setExpandAppsScriptOnOpen(true);
       setSheetsModalOpen(true);
       return;
     }
 
-    setIsSyncing(true);
-    try {
-      const res = await pushViaAppsScript(connection.appsScriptUrl, {
-        spreadsheetId: connection.spreadsheetId,
-        ceilings,
-        records,
-        units,
-      });
-      setHasUnsyncedChanges(false);
-      setConnection((prev) =>
-        prev
-          ? {
-              ...prev,
-              spreadsheetTitle: res.title || prev.spreadsheetTitle,
-              lastSyncedAt: res.updatedAt,
-            }
-          : prev
+    const result = await pushRecordsToConnectedSheet(records);
+    if (result.ok) {
+      showNotice(
+        'success',
+        `บันทึกข้อมูลกลับขึ้น Google Sheet "${current.spreadsheetTitle}" สำเร็จ`
       );
-      showNotice('success', `บันทึกข้อมูลกลับขึ้น Google Sheet "${connection.spreadsheetTitle}" สำเร็จ`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ส่งข้อมูลขึ้น Google Sheet ไม่สำเร็จ';
-      showNotice('error', msg);
-    } finally {
-      setIsSyncing(false);
+    } else if (result.errorMessage) {
+      showNotice('error', result.errorMessage);
     }
   };
 
@@ -821,7 +855,7 @@ export default function App() {
     };
   }, [yearCeilings, filteredRecords]);
 
-  const handleUpdateProjectTracking = (
+  const handleUpdateProjectTracking = async (
     recordId: string,
     patch: {
       trackingStage?: ProjectTrackingStage;
@@ -831,49 +865,112 @@ export default function App() {
     }
   ) => {
     const now = new Date().toISOString();
-    setRecords((prev) =>
-      prev.map((r) => {
-        if (r.id !== recordId) return r;
-        const nextStage = patch.trackingStage ?? r.trackingStage;
-        let nextStatus: RecordStatus = r.status;
-        let nextCompleted = Boolean(r.isCompleted);
-        let nextDisbursed = r.disbursedAmount;
-        let nextType = r.recordType;
+    const targetOriginal = records.find((r) => r.id === recordId);
+    let updatedItem: BudgetRecord | undefined;
 
-        if (patch.trackingStage) {
-          if (patch.trackingStage === 'เสร็จสมบูรณ์') {
-            nextStatus = 'ดำเนินการเรียบร้อยแล้ว';
-            nextCompleted = true;
-            nextDisbursed = r.disbursedAmount || r.plannedAmount;
-            nextType = 'เบิกจ่ายจริง';
-          } else if (patch.trackingStage === 'ชะลอ/ยกเลิก') {
-            nextStatus = 'ชะลอ/ยกเลิก';
-            nextCompleted = false;
-          } else if (patch.trackingStage === 'กลุ่มงานรับคืน/แก้ไข') {
-            nextStatus = 'อยู่ระหว่างดำเนินการ';
-            nextCompleted = false;
-          } else {
-            nextStatus = 'อยู่ระหว่างดำเนินการ';
-            nextCompleted = false;
-          }
+    const nextRecords = records.map((r) => {
+      if (r.id !== recordId) return r;
+      const nextStage = patch.trackingStage ?? r.trackingStage;
+      let nextStatus: RecordStatus = r.status;
+      let nextCompleted = Boolean(r.isCompleted);
+      let nextDisbursed = r.disbursedAmount;
+      let nextType = r.recordType;
+
+      if (patch.trackingStage) {
+        if (patch.trackingStage === 'เสร็จสมบูรณ์') {
+          nextStatus = 'ดำเนินการเรียบร้อยแล้ว';
+          nextCompleted = true;
+          nextDisbursed = r.disbursedAmount || r.plannedAmount;
+          nextType = 'เบิกจ่ายจริง';
+        } else if (patch.trackingStage === 'ชะลอ/ยกเลิก') {
+          nextStatus = 'ชะลอ/ยกเลิก';
+          nextCompleted = false;
+        } else {
+          nextStatus = 'อยู่ระหว่างดำเนินการ';
+          nextCompleted = false;
         }
+      }
 
-        return {
-          ...r,
-          trackingStage: nextStage,
-          progressPct: patch.progressPct ?? r.progressPct,
-          riskLevel: patch.riskLevel ?? r.riskLevel,
-          executiveNote: patch.executiveNote !== undefined ? patch.executiveNote : r.executiveNote,
-          status: nextStatus,
-          isCompleted: nextCompleted,
-          disbursedAmount: nextDisbursed,
-          recordType: nextType,
-          updatedAt: now,
-        };
-      })
-    );
+      updatedItem = {
+        ...r,
+        trackingStage: nextStage,
+        progressPct: patch.progressPct ?? r.progressPct,
+        riskLevel: patch.riskLevel ?? r.riskLevel,
+        executiveNote: patch.executiveNote !== undefined ? patch.executiveNote : r.executiveNote,
+        status: nextStatus,
+        isCompleted: nextCompleted,
+        disbursedAmount: nextDisbursed,
+        recordType: nextType,
+        updatedAt: now,
+      };
+      return updatedItem;
+    });
+
+    setRecords(nextRecords);
     setHasUnsyncedChanges(true);
-    showNotice('success', 'อัปเดตสถานะการติดตามโครงการเรียบร้อยแล้ว');
+
+    if (connection?.appsScriptUrl && updatedItem) {
+      const syncResult = await pushRecordsToConnectedSheet(nextRecords, {
+        editedRecord: updatedItem,
+        originalRecord: targetOriginal
+          ? { title: targetOriginal.title, itemNo: targetOriginal.itemNo }
+          : undefined,
+      });
+      if (syncResult.ok) {
+        showNotice('success', 'อัปเดตสถานะการติดตามและซิงค์ขึ้น Google Sheet สำเร็จ');
+      } else {
+        showNotice(
+          'error',
+          `บันทึกในเครื่องแล้ว แต่ส่งขึ้น Google Sheet ไม่สำเร็จ: ${syncResult.errorMessage || 'กรุณาลองกดส่งขึ้น Sheet อีกครั้ง'}`
+        );
+      }
+    } else {
+      showNotice('success', 'อัปเดตสถานะการติดตามโครงการเรียบร้อยแล้ว');
+    }
+  };
+
+  const handleConfirmEditRecord = async (
+    updatedRecord: BudgetRecord,
+    originalRecord: BudgetRecord
+  ) => {
+    const nextRecords = records.map((r) => (r.id === updatedRecord.id ? updatedRecord : r));
+    setRecords(nextRecords);
+    setHasUnsyncedChanges(true);
+
+    if (connection?.appsScriptUrl) {
+      setIsSavingEdit(true);
+      const syncResult = await pushRecordsToConnectedSheet(nextRecords, {
+        editedRecord: updatedRecord,
+        originalRecord: {
+          title: originalRecord.title,
+          itemNo: originalRecord.itemNo,
+        },
+      });
+      setIsSavingEdit(false);
+      setEditingRecord(null);
+      if (syncResult.ok) {
+        showNotice(
+          'success',
+          `ยืนยันแก้ไข "${updatedRecord.title}" และอัปเดตไปยัง Google Sheet "${connection.spreadsheetTitle}" ทันทีเรียบร้อยแล้ว`
+        );
+      } else {
+        showNotice(
+          'error',
+          `บันทึกการแก้ไข "${updatedRecord.title}" ในเว็บแล้ว แต่ไม่สามารถอัปเดตไปยัง Google Sheet: ${syncResult.errorMessage || 'กรุณาตรวจสอบ Apps Script URL'}`
+        );
+      }
+      return;
+    }
+
+    setEditingRecord(null);
+    if (connection) {
+      showNotice(
+        'info',
+        `บันทึกการแก้ไข "${updatedRecord.title}" แล้ว (หากต้องการให้อัปเดตกลับขึ้น Google Sheet อัตโนมัติ กรุณาตั้งค่า Apps Script Web App URL)`
+      );
+    } else {
+      showNotice('success', `บันทึกการแก้ไข "${updatedRecord.title}" เรียบร้อยแล้ว`);
+    }
   };
 
   const handleDeleteRecord = (rec: BudgetRecord) => {
@@ -884,11 +981,30 @@ export default function App() {
       details: [`หน่วยงาน: ${rec.unitName}`, `ประเภท: ${rec.recordType}`],
       confirmLabel: 'ลบรายการ',
       tone: 'danger',
-      onConfirm: () => {
-        setRecords((prev) => prev.filter((r) => r.id !== rec.id));
+      onConfirm: async () => {
+        const nextRecords = records.filter((r) => r.id !== rec.id);
+        setRecords(nextRecords);
         setHasUnsyncedChanges(true);
-        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-        showNotice('info', `ลบรายการ "${rec.title}" แล้ว`);
+        if (connection?.appsScriptUrl) {
+          setConfirmBusy(true);
+          const syncResult = await pushRecordsToConnectedSheet(nextRecords);
+          setConfirmBusy(false);
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+          if (syncResult.ok) {
+            showNotice(
+              'success',
+              `ลบรายการ "${rec.title}" และอัปเดตไปยัง Google Sheet สำเร็จ`
+            );
+          } else {
+            showNotice(
+              'error',
+              `ลบในหน้าเว็บแล้ว แต่ซิงค์ไปยัง Google Sheet ไม่สำเร็จ: ${syncResult.errorMessage || ''}`
+            );
+          }
+        } else {
+          setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+          showNotice('info', `ลบรายการ "${rec.title}" แล้ว`);
+        }
       },
     });
   };
@@ -1009,14 +1125,14 @@ export default function App() {
     }
   };
 
-  const handleToggleRecordCompleted = (rec: BudgetRecord) => {
+  const handleToggleRecordCompleted = async (rec: BudgetRecord) => {
     const currentlyDone = Boolean(
       rec.isCompleted ||
         rec.status === 'ดำเนินการเรียบร้อยแล้ว' ||
         rec.status === 'เบิกจ่ายแล้ว'
     );
     const nextDone = !currentlyDone;
-    const nextStatus = nextDone
+    const nextStatus: RecordStatus = nextDone
       ? 'ดำเนินการเรียบร้อยแล้ว'
       : rec.sentFromPlanDate || rec.approvalStatus
         ? 'อยู่ระหว่างดำเนินการ'
@@ -1029,29 +1145,47 @@ export default function App() {
     const nextPct = nextDone ? 100 : 80;
     const now = new Date().toISOString();
 
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === rec.id
-          ? {
-              ...r,
-              isCompleted: nextDone,
-              status: nextStatus,
-              disbursedAmount: nextDisbursed,
-              recordType: nextType,
-              trackingStage: nextStage,
-              progressPct: nextPct,
-              updatedAt: now,
-            }
-          : r
-      )
-    );
+    const updatedItem: BudgetRecord = {
+      ...rec,
+      isCompleted: nextDone,
+      status: nextStatus,
+      disbursedAmount: nextDisbursed,
+      recordType: nextType,
+      trackingStage: nextStage,
+      progressPct: nextPct,
+      updatedAt: now,
+    };
+
+    const nextRecords = records.map((r) => (r.id === rec.id ? updatedItem : r));
+    setRecords(nextRecords);
     setHasUnsyncedChanges(true);
-    showNotice(
-      'success',
-      nextDone
-        ? `บันทึก "${rec.title}" เป็นดำเนินการเรียบร้อยแล้ว`
-        : `ปรับ "${rec.title}" กลับเป็นยังไม่แล้วเสร็จ`
-    );
+
+    if (connection?.appsScriptUrl) {
+      const syncResult = await pushRecordsToConnectedSheet(nextRecords, {
+        editedRecord: updatedItem,
+        originalRecord: { title: rec.title, itemNo: rec.itemNo },
+      });
+      if (syncResult.ok) {
+        showNotice(
+          'success',
+          nextDone
+            ? `บันทึก "${rec.title}" เป็นดำเนินการเรียบร้อยและอัปเดตไปยัง Google Sheet แล้ว`
+            : `ปรับ "${rec.title}" กลับเป็นยังไม่แล้วเสร็จและอัปเดตไปยัง Google Sheet แล้ว`
+        );
+      } else {
+        showNotice(
+          'error',
+          `บันทึกในหน้าเว็บแล้ว แต่ซิงค์ไปยัง Google Sheet ไม่สำเร็จ: ${syncResult.errorMessage || ''}`
+        );
+      }
+    } else {
+      showNotice(
+        'success',
+        nextDone
+          ? `บันทึก "${rec.title}" เป็นดำเนินการเรียบร้อยแล้ว`
+          : `ปรับ "${rec.title}" กลับเป็นยังไม่แล้วเสร็จ`
+      );
+    }
   };
 
   const handleConfirmUniversalImport = ({
@@ -1255,7 +1389,7 @@ export default function App() {
                 <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
                 {remoteUpdatePending ? 'โหลดข้อมูลใหม่จาก Sheet' : 'ซิงค์ทันที'}
               </button>
-              {connection.appsScriptUrl && (
+              {connection.appsScriptUrl ? (
                 <button
                   type="button"
                   onClick={handlePushToSheets}
@@ -1264,6 +1398,18 @@ export default function App() {
                 >
                   <UploadCloud className="h-3 w-3" />
                   {hasUnsyncedChanges ? 'ส่งขึ้น Sheet*' : 'ส่งขึ้น Sheet'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandAppsScriptOnOpen(true);
+                    setSheetsModalOpen(true);
+                  }}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                >
+                  <UploadCloud className="h-3 w-3" />
+                  เปิดใช้งานเขียนกลับ Sheet
                 </button>
               )}
               <button
@@ -1453,6 +1599,7 @@ export default function App() {
               yearCeilings={yearCeilingsAllUnits}
               onSelectUnit={(unitId) => setSelectedUnitId(unitId)}
               onUpdateProjectTracking={handleUpdateProjectTracking}
+              onEditRecord={(rec) => setEditingRecord(rec)}
               onOpenTrackingView={() => {
                 setActiveView('tracking');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1467,6 +1614,7 @@ export default function App() {
             fiscalYear={selectedYear}
             onUpdateProjectTracking={handleUpdateProjectTracking}
             onToggleCompleted={handleToggleRecordCompleted}
+            onEditRecord={(rec) => setEditingRecord(rec)}
             onDelete={handleDeleteRecord}
             onOpenImportModal={() => setImportModalOpen(true)}
             onOpenSheetsModal={() => setSheetsModalOpen(true)}
@@ -1488,13 +1636,35 @@ export default function App() {
         isSyncing={isSyncing}
         connection={connection}
         hasUnsyncedChanges={hasUnsyncedChanges}
-        onClose={() => setSheetsModalOpen(false)}
+        defaultExpandAppsScript={expandAppsScriptOnOpen}
+        onClose={() => {
+          setSheetsModalOpen(false);
+          setExpandAppsScriptOnOpen(false);
+        }}
         onConnectSheetId={handleConnectSheetId}
         onUpdateSyncSettings={handleUpdateSyncSettings}
         onPullFromSheets={handlePullFromSheets}
         onPushToSheets={handlePushToSheets}
         onDisconnectSheet={handleDisconnectSheet}
         onLoadStarterTemplate={handleLoadStarterTemplate}
+      />
+
+      {/* Full Project/Budget Edit + Confirm + Immediate Google Sheet Update Modal */}
+      <EditRecordModal
+        isOpen={Boolean(editingRecord)}
+        record={editingRecord}
+        units={units}
+        connection={connection}
+        isSaving={isSavingEdit}
+        onClose={() => {
+          if (!isSavingEdit) setEditingRecord(null);
+        }}
+        onOpenSheetsSetup={() => {
+          setEditingRecord(null);
+          setExpandAppsScriptOnOpen(true);
+          setSheetsModalOpen(true);
+        }}
+        onConfirmSave={handleConfirmEditRecord}
       />
 
       {/* Universal Multi-Format File Import Modal */}

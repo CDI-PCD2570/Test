@@ -17,6 +17,7 @@ import {
   FileText,
   Layers,
   MapPin,
+  PencilLine,
   Printer,
   Search,
   TrendingUp,
@@ -61,6 +62,7 @@ interface ExecutiveReportProps {
       executiveNote?: string;
     }
   ) => void;
+  onEditRecord?: (record: BudgetRecord) => void;
   onOpenTrackingView?: () => void;
 }
 
@@ -126,6 +128,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   yearCeilings,
   onSelectUnit,
   onUpdateProjectTracking,
+  onEditRecord,
   onOpenTrackingView,
 }) => {
   const [detailTab, setDetailTab] = useState<'units' | 'sections' | 'approval' | 'categories'>('units');
@@ -1690,6 +1693,17 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                                 {rec.executiveNote || '-'}
                               </span>
                             )}
+                            {onEditRecord && (
+                              <button
+                                type="button"
+                                onClick={() => onEditRecord(rec)}
+                                title="แก้ไขข้อมูลโครงการ"
+                                className="no-print inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-blue-200 bg-blue-50/70 px-2 text-[11px] font-medium text-blue-700 transition-colors hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                              >
+                                <PencilLine className="h-3.5 w-3.5" />
+                                แก้ไข
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setSelectedProjectId(rec.id)}
@@ -2094,7 +2108,20 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                     )}
                   </div>
 
-                  <div className="flex justify-end border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+                    {onEditRecord && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedProjectId(null);
+                          onEditRecord(rec);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-900/60"
+                      >
+                        <PencilLine className="h-3.5 w-3.5" />
+                        แก้ไขข้อมูลและอัปเดต Sheet
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setSelectedProjectId(null)}

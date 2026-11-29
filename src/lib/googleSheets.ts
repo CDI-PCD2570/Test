@@ -474,11 +474,15 @@ export async function pushViaAppsScript(
   appsScriptUrl: string,
   payload: {
     spreadsheetId: string;
+    targetTabName?: string;
+    targetGid?: string;
+    editedRecord?: BudgetRecord;
+    originalRecord?: { title?: string; itemNo?: string };
     ceilings: BudgetCeiling[];
     records: BudgetRecord[];
     units: DepartmentUnit[];
   }
-): Promise<{ title?: string; updatedAt: string }> {
+): Promise<{ title?: string; updatedAt: string; updatedTab?: string }> {
   const url = (appsScriptUrl || '').trim();
   if (!url.startsWith('https://script.google.com/')) {
     throw new SheetsApiError(
@@ -487,49 +491,48 @@ export async function pushViaAppsScript(
     );
   }
 
-  const recordRows = [
-    RECORD_HEADERS,
-    ...payload.records.map((r) => {
-      const resolved = resolveTrackingDetails(r);
-      return [
-        r.id,
-        r.fiscalYear,
-        r.unitId,
-        r.unitName,
-        r.planCode,
-        r.title,
-        r.category,
-        r.recordType,
-        r.plannedAmount,
-        r.disbursedAmount,
-        r.status,
-        r.actionDate,
-        r.documentRef,
-        r.note,
-        r.updatedAt,
-        r.budgetSection || '',
-        r.outputName || '',
-        r.itemNo || '',
-        r.parentTitle || '',
-        r.venue || '',
-        r.isCompleted ? 'TRUE' : 'FALSE',
-        r.approvalStatus || '',
-        r.sentFromPlanDate || '',
-        r.targetQuarter || '',
-        r.scheduleText || '',
-        r.targetGroup || '',
-        r.outcomeSummary || '',
-        resolved.stage,
-        resolved.progressPct,
-        resolved.riskLevel,
-        r.executiveNote || '',
-        r.receivedDate || '',
-        r.keyIssue || '',
-        r.nextStep || '',
-        r.dataAsOf || '',
-      ];
-    }),
-  ];
+  const mapRecordRow = (r: BudgetRecord) => {
+    const resolved = resolveTrackingDetails(r);
+    return [
+      r.id,
+      r.fiscalYear,
+      r.unitId,
+      r.unitName,
+      r.planCode,
+      r.title,
+      r.category,
+      r.recordType,
+      r.plannedAmount,
+      r.disbursedAmount,
+      r.status,
+      r.actionDate,
+      r.documentRef,
+      r.note,
+      r.updatedAt,
+      r.budgetSection || '',
+      r.outputName || '',
+      r.itemNo || '',
+      r.parentTitle || '',
+      r.venue || '',
+      r.isCompleted ? 'TRUE' : 'FALSE',
+      r.approvalStatus || '',
+      r.sentFromPlanDate || '',
+      r.targetQuarter || '',
+      r.scheduleText || '',
+      r.targetGroup || '',
+      r.outcomeSummary || '',
+      resolved.stage,
+      resolved.progressPct,
+      resolved.riskLevel,
+      r.executiveNote || '',
+      r.receivedDate || '',
+      r.keyIssue || '',
+      r.nextStep || '',
+      r.dataAsOf || '',
+    ];
+  };
+
+  const recordRows = [RECORD_HEADERS, ...payload.records.map(mapRecordRow)];
 
   const ceilingRows = [
     CEILING_HEADERS,
@@ -550,6 +553,39 @@ export async function pushViaAppsScript(
     ...payload.units.map((u) => [u.id, u.code, u.name, u.division]),
   ];
 
+  const editedPayload = payload.editedRecord
+    ? {
+        id: payload.editedRecord.id,
+        originalTitle: payload.originalRecord?.title || payload.editedRecord.title,
+        originalItemNo: payload.originalRecord?.itemNo ?? payload.editedRecord.itemNo ?? '',
+        itemNo: payload.editedRecord.itemNo || '',
+        title: payload.editedRecord.title,
+        unitName: payload.editedRecord.unitName,
+        budgetSection: payload.editedRecord.budgetSection || '',
+        plannedAmount: payload.editedRecord.plannedAmount,
+        disbursedAmount: payload.editedRecord.disbursedAmount,
+        remainingAmount: Math.max(
+          0,
+          Math.round((payload.editedRecord.plannedAmount - payload.editedRecord.disbursedAmount) * 100) /
+            100
+        ),
+        status: payload.editedRecord.status,
+        approvalStatus: payload.editedRecord.approvalStatus || '',
+        trackingStage: resolveTrackingDetails(payload.editedRecord).stage,
+        riskLevel: resolveTrackingDetails(payload.editedRecord).riskLevel,
+        targetQuarter: payload.editedRecord.targetQuarter || '',
+        receivedDate: payload.editedRecord.receivedDate || '',
+        scheduleText: payload.editedRecord.scheduleText || '',
+        venue: payload.editedRecord.venue || '',
+        keyIssue: payload.editedRecord.keyIssue || '',
+        nextStep: payload.editedRecord.nextStep || '',
+        executiveNote: payload.editedRecord.executiveNote || '',
+        documentRef: payload.editedRecord.documentRef || '',
+        isCompleted: Boolean(payload.editedRecord.isCompleted),
+        rowValues: mapRecordRow(payload.editedRecord),
+      }
+    : undefined;
+
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -558,6 +594,9 @@ export async function pushViaAppsScript(
     body: JSON.stringify({
       action: 'syncAll',
       spreadsheetId: payload.spreadsheetId,
+      targetTabName: payload.targetTabName || '',
+      targetGid: payload.targetGid || '',
+      editedRecord: editedPayload,
       tabs: {
         [TAB_RECORDS]: recordRows,
         [TAB_CEILINGS]: ceilingRows,
@@ -576,6 +615,7 @@ export async function pushViaAppsScript(
       error?: string;
       title?: string;
       updatedAt?: string;
+      updatedTab?: string;
     };
     if (data && data.ok === false) {
       throw new SheetsApiError(data.error || 'Apps Script แจ้งข้อผิดพลาดขณะบันทึก', 500);
@@ -583,6 +623,7 @@ export async function pushViaAppsScript(
     return {
       title: data?.title,
       updatedAt: data?.updatedAt || new Date().toISOString(),
+      updatedTab: data?.updatedTab,
     };
   } catch (err) {
     if (err instanceof SheetsApiError) throw err;
@@ -595,21 +636,146 @@ function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
     var ss = payload.spreadsheetId ? SpreadsheetApp.openById(payload.spreadsheetId) : SpreadsheetApp.getActiveSpreadsheet();
+    var updatedTab = '';
+
+    // 1. ตรวจสอบแท็บต้นทางที่เชื่อมต่อ (รองรับทั้งชีตมาตรฐานและชีตแบบกำหนดเอง เช่น S01)
+    var targetSheet = null;
+    if (payload.targetGid) {
+      var sheets = ss.getSheets();
+      for (var i = 0; i < sheets.length; i++) {
+        if (String(sheets[i].getSheetId()) === String(payload.targetGid)) {
+          targetSheet = sheets[i];
+          break;
+        }
+      }
+    }
+    if (!targetSheet && payload.targetTabName) {
+      targetSheet = ss.getSheetByName(payload.targetTabName);
+    }
+    if (!targetSheet && ss.getSheets().length > 0) {
+      targetSheet = ss.getSheets()[0];
+    }
+
+    // 2. หากแท็บที่เชื่อมต่อไม่ใช่แท็บระบบมาตรฐาน ให้ช่วยอัปเดตแถวที่แก้ไขลงในแท็บนั้นทันที
+    var recordsTabName = 'แผนงานและเบิกจ่าย';
+    if (targetSheet && targetSheet.getName() !== recordsTabName && payload.editedRecord) {
+      updateCustomSheetRow_(targetSheet, payload.editedRecord);
+      updatedTab = targetSheet.getName();
+    }
+
+    // 3. อัปเดตแท็บมาตรฐาน (แผนงานและเบิกจ่าย / กรอบงบประมาณ / หน่วยงาน)
     var tabs = payload.tabs || {};
+    var isTargetStandard = targetSheet && (targetSheet.getName() === recordsTabName || isAppRecordHeader_(targetSheet));
+    if (isTargetStandard && tabs[recordsTabName]) {
+      writeTabRows_(targetSheet, tabs[recordsTabName]);
+      updatedTab = targetSheet.getName();
+    }
+
     Object.keys(tabs).forEach(function(tabName) {
       var rows = tabs[tabName];
       if (!rows || !rows.length) return;
       var sheet = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
-      sheet.clearContents();
-      sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
-      sheet.setFrozenRows(1);
+      writeTabRows_(sheet, rows);
+      if (!updatedTab) updatedTab = tabName;
     });
+
+    SpreadsheetApp.flush();
     return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, title: ss.getName(), updatedAt: new Date().toISOString() }))
+      .createTextOutput(JSON.stringify({ ok: true, title: ss.getName(), updatedTab: updatedTab, updatedAt: new Date().toISOString() }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
       .createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+function isAppRecordHeader_(sheet) {
+  if (!sheet || sheet.getLastRow() < 1) return false;
+  var firstRow = sheet.getRange(1, 1, 1, Math.min(10, sheet.getLastColumn() || 1)).getValues()[0];
+  return String(firstRow[0] || '').trim() === 'ID' && firstRow.join(' ').indexOf('รายละเอียดแผนงาน/รายการ') !== -1;
+}
+
+function writeTabRows_(sheet, rows) {
+  sheet.clearContents();
+  sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+  sheet.setFrozenRows(1);
+}
+
+function updateCustomSheetRow_(sheet, rec) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 2 || lastCol < 2) return;
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  var formulas = sheet.getRange(1, 1, lastRow, lastCol).getFormulas();
+
+  var headerRowIdx = -1;
+  var cols = {};
+  for (var r = 0; r < Math.min(8, values.length); r++) {
+    var rowStr = values[r].map(function(c) { return String(c || '').trim(); });
+    var joined = rowStr.join(' ');
+    if ((joined.indexOf('แผนงาน') !== -1 || joined.indexOf('โครงการ') !== -1 || joined.indexOf('รายการ') !== -1) &&
+        (joined.indexOf('งบ') !== -1 || joined.indexOf('สถานะ') !== -1 || joined.indexOf('กลุ่มงาน') !== -1)) {
+      headerRowIdx = r;
+      for (var c = 0; c < rowStr.length; c++) {
+        var h = rowStr[c];
+        if (!h) continue;
+        if (cols.itemNo === undefined && (h === 'ที่' || h.indexOf('ลำดับ') !== -1)) cols.itemNo = c;
+        else if (cols.title === undefined && (h.indexOf('แผนงานงบประมาณ') !== -1 || h.indexOf('ชื่อโครงการ') !== -1 || h.indexOf('รายการ') !== -1 || h.indexOf('กิจกรรม') !== -1)) cols.title = c;
+        else if (cols.planned === undefined && h.indexOf('%') === -1 && (h === 'งบประมาณ' || h.indexOf('งบจัดสรร') !== -1 || h.indexOf('งบตามแผน') !== -1 || h.indexOf('วงเงิน') !== -1)) cols.planned = c;
+        else if (cols.disbursed === undefined && h.indexOf('%') === -1 && (h.indexOf('เบิกจ่าย') !== -1 || h.indexOf('ผลเบิก') !== -1)) cols.disbursed = c;
+        else if (cols.remaining === undefined && h.indexOf('%') === -1 && h.indexOf('คงเหลือ') !== -1) cols.remaining = c;
+        else if (cols.unit === undefined && (h.indexOf('กลุ่มงาน') !== -1 || h.indexOf('หน่วยงาน') !== -1)) cols.unit = c;
+        else if (cols.receivedDate === undefined && h.indexOf('วันที่รับเรื่อง') !== -1) cols.receivedDate = c;
+        else if (cols.approval === undefined && (h.indexOf('สถานะปัจจุบัน') !== -1 || h.indexOf('สถานะขออนุมัติ') !== -1)) cols.approval = c;
+        else if (cols.issue === undefined && (h.indexOf('ประเด็นสำคัญ') !== -1 || h.indexOf('ปัญหา') !== -1)) cols.issue = c;
+        else if (cols.nextStep === undefined && h.indexOf('ขั้นตอนต่อไป') !== -1) cols.nextStep = c;
+        else if (cols.stage === undefined && h.indexOf('ขั้นตอนติดตาม') !== -1) cols.stage = c;
+        else if (cols.note === undefined && (h.indexOf('ข้อสั่งการ') !== -1 || h.indexOf('หมายเหตุ') !== -1)) cols.note = c;
+      }
+      break;
+    }
+  }
+  if (headerRowIdx === -1 || cols.title === undefined) return;
+
+  var norm = function(s) { return String(s || '').replace(/\\s+/g, ' ').trim(); };
+  var targetTitle = norm(rec.originalTitle || rec.title);
+  var targetItemNo = norm(rec.originalItemNo || rec.itemNo);
+  var matchedRow = -1;
+
+  for (var r2 = headerRowIdx + 1; r2 < values.length; r2++) {
+    var rowTitle = norm(values[r2][cols.title]);
+    var rowNo = cols.itemNo !== undefined ? norm(values[r2][cols.itemNo]) : '';
+    if (rowTitle && rowTitle === targetTitle && (!targetItemNo || !rowNo || rowNo === targetItemNo)) {
+      matchedRow = r2;
+      break;
+    }
+  }
+  if (matchedRow === -1 && targetItemNo) {
+    for (var r3 = headerRowIdx + 1; r3 < values.length; r3++) {
+      if (cols.itemNo !== undefined && norm(values[r3][cols.itemNo]) === targetItemNo && norm(values[r3][cols.title])) {
+        matchedRow = r3;
+        break;
+      }
+    }
+  }
+  if (matchedRow === -1) return;
+
+  var setIfEditable = function(colIdx, val) {
+    if (colIdx === undefined || val === undefined) return;
+    if (formulas[matchedRow][colIdx]) return; // Preserve sheet formulas
+    sheet.getRange(matchedRow + 1, colIdx + 1).setValue(val);
+  };
+
+  setIfEditable(cols.title, rec.title);
+  setIfEditable(cols.unit, rec.unitName);
+  setIfEditable(cols.planned, rec.plannedAmount);
+  setIfEditable(cols.disbursed, rec.disbursedAmount);
+  setIfEditable(cols.remaining, rec.remainingAmount);
+  setIfEditable(cols.approval, rec.approvalStatus || rec.status);
+  setIfEditable(cols.receivedDate, rec.receivedDate);
+  setIfEditable(cols.issue, rec.keyIssue);
+  setIfEditable(cols.nextStep, rec.nextStep);
+  setIfEditable(cols.stage, rec.trackingStage);
+  setIfEditable(cols.note, rec.executiveNote);
 }`;

@@ -24,6 +24,7 @@ interface SheetsModalProps {
   isSyncing: boolean;
   connection: SheetConnectionInfo | null;
   hasUnsyncedChanges: boolean;
+  defaultExpandAppsScript?: boolean;
   onClose: () => void;
   onConnectSheetId: (params: {
     inputUrlOrId: string;
@@ -58,6 +59,7 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
   isSyncing,
   connection,
   hasUnsyncedChanges,
+  defaultExpandAppsScript = false,
   onClose,
   onConnectSheetId,
   onUpdateSyncSettings,
@@ -77,6 +79,9 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (defaultExpandAppsScript) {
+      setShowAppsScriptHelp(true);
+    }
     if (connection) {
       setUrlInput(connection.spreadsheetId);
       setTabNameInput(connection.tabName || '');
@@ -92,7 +97,7 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
       setAutoSyncEnabled(true);
       setPollIntervalSec(15);
     }
-  }, [connection, isOpen]);
+  }, [connection, defaultExpandAppsScript, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -330,6 +335,17 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                         ? `เชื่อมต่อ Real-Time (ซิงค์ทุก ${connection.pollIntervalSec} วินาที)`
                         : 'เชื่อมต่อ Google Sheet ID แล้ว (โหมดซิงค์ด้วยตนเอง)'}
                     </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        connection.appsScriptUrl
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+                      }`}
+                    >
+                      {connection.appsScriptUrl
+                        ? 'พร้อมอัปเดตแก้ไขกลับ Sheet ทันที'
+                        : 'โหมดอ่านอย่างเดียว (ยังไม่มี Apps Script URL)'}
+                    </span>
                     {hasUnsyncedChanges && (
                       <span className="text-amber-700 dark:text-amber-300">
                         · มีการแก้ไขในเครื่องล่าสุด
@@ -383,7 +399,22 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={onPushToSheets}
+                  onClick={() => {
+                    const trimmedScript = appsScriptInput.trim();
+                    if (
+                      trimmedScript &&
+                      trimmedScript !== (connection.appsScriptUrl || '')
+                    ) {
+                      onUpdateSyncSettings({
+                        spreadsheetTitle: titleInput.trim() || connection.spreadsheetTitle,
+                        tabName: tabNameInput.trim() || undefined,
+                        appsScriptUrl: trimmedScript,
+                        autoSyncEnabled,
+                        pollIntervalSec,
+                      });
+                    }
+                    onPushToSheets();
+                  }}
                   disabled={isSyncing || !appsScriptInput.trim()}
                   title={
                     !appsScriptInput.trim()
