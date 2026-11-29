@@ -135,21 +135,204 @@ html.dark .gsi-material-button:hover:not(:disabled) {
   white-space: nowrap;
 }
 
+.print-only {
+  display: none;
+}
+
 @media print {
+  @page {
+    margin: 10mm 12mm;
+  }
+
+  html,
+  body,
+  html.dark,
+  html.dark body {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   .no-print {
     display: none !important;
   }
 
-  body,
-  html.dark body {
+  .print-only {
+    display: block !important;
+  }
+
+  span.print-only {
+    display: inline !important;
+  }
+
+  .print-header {
+    position: static !important;
     background-color: #ffffff !important;
-    color: #0f172a !important;
+    border-bottom: 1.5px solid #1e293b !important;
+    backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  .print-header h1,
+  .print-header p {
+    display: block !important;
+    color: #000000 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+  }
+
+  .print-footer {
+    background-color: #ffffff !important;
+    border-top: 1px solid #475569 !important;
+    color: #000000 !important;
+  }
+
+  .print-kpi-card {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #000000 !important;
+    border: 1.5px solid #334155 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-kpi-blue {
+    border-left: 5px solid #1e3a8a !important;
+  }
+
+  .print-kpi-rose {
+    border-left: 5px solid #881337 !important;
+  }
+
+  .print-kpi-emerald {
+    border-left: 5px solid #064e3b !important;
+  }
+
+  .print-kpi-card * {
+    color: #000000 !important;
+  }
+
+  .print-kpi-card .print-kpi-icon {
+    background-color: #f1f5f9 !important;
+    border: 1px solid #64748b !important;
+    color: #000000 !important;
   }
 
   .print-reset {
     background-color: #ffffff !important;
-    color: #0f172a !important;
-    border-color: #cbd5e1 !important;
+    color: #000000 !important;
+    border: 1.5px solid #334155 !important;
     box-shadow: none !important;
+  }
+
+  /* Reset dark-mode & soft-gray backgrounds inside report containers while keeping bars/headers intact */
+  .print-reset section,
+  .print-reset div,
+  .print-reset button,
+  .print-reset li {
+    background-color: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .print-reset button,
+  .print-reset [class*="border-slate-"],
+  .print-reset [class*="divide-slate-"] {
+    border-color: #64748b !important;
+  }
+
+  /* High-contrast deep print inks — prevents faded/halftoned digits and dark-mode white text */
+  .print-reset,
+  .print-reset * {
+    color: #000000 !important;
+  }
+
+  .print-reset [class*="text-blue-"],
+  .print-reset [class*="text-indigo-"] {
+    color: #0f296b !important;
+  }
+
+  .print-reset [class*="text-rose-"],
+  .print-reset [class*="text-red-"] {
+    color: #7f1d1d !important;
+  }
+
+  .print-reset [class*="text-emerald-"],
+  .print-reset [class*="text-teal-"] {
+    color: #064e3b !important;
+  }
+
+  .print-reset [class*="text-amber-"] {
+    color: #78350f !important;
+  }
+
+  .print-reset .font-mono-num {
+    font-weight: 600;
+  }
+
+  .print-reset .print-bar-track {
+    background-color: #e2e8f0 !important;
+    border: 1px solid #94a3b8 !important;
+  }
+
+  .print-reset .print-bar-fill {
+    background-color: #1e293b !important;
+  }
+
+  .print-reset .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-reset .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  .print-reset .truncate {
+    overflow: visible !important;
+    white-space: normal !important;
+    text-overflow: clip !important;
+  }
+
+  .print-reset table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 11px !important;
+  }
+
+  .print-reset thead {
+    display: table-header-group;
+  }
+
+  .print-reset tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-reset th,
+  .print-reset td {
+    border-bottom: 1px solid #64748b !important;
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+
+  .print-reset thead tr,
+  .print-reset thead th {
+    background-color: #f1f5f9 !important;
+    color: #000000 !important;
+    font-weight: 700 !important;
+    border-top: 1.5px solid #1e293b !important;
+    border-bottom: 1.5px solid #1e293b !important;
+  }
+
+  .print-reset tfoot tr,
+  .print-reset tfoot td {
+    background-color: #f1f5f9 !important;
+    color: #000000 !important;
+    font-weight: 700 !important;
+    border-top: 1.5px solid #1e293b !important;
+    border-bottom: 1.5px solid #1e293b !important;
   }
 }

@@ -637,6 +637,11 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
               <div className="mt-1 text-xs font-mono-num text-slate-600 dark:text-slate-300">
                 เบิกจ่ายสะสม ฿{formatCurrencyTHB(topUnit.disbursedTotal, true)}
               </div>
+              <div className="mt-1.5 text-[11px] font-mono-num text-slate-600 dark:text-slate-300">
+                เสร็จสิ้น {topUnit.completedCount} · เหลืออีก{' '}
+                {topUnit.inProgressCount + topUnit.plannedCount} รายการ (จาก{' '}
+                {topUnit.projectCount} รายการ)
+              </div>
             </>
           ) : (
             <>
@@ -655,25 +660,41 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
             <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           </div>
           {watchlistUnit ? (
-            <>
-              <div
-                className={`mt-2 font-mono-num text-2xl font-bold ${
-                  watchlistUnit.remainingTotal < 0
-                    ? 'text-rose-600 dark:text-rose-300'
-                    : 'text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {formatPercent(watchlistUnit.disbursementPct)}
-              </div>
-              <div className="mt-1.5 truncate text-xs font-semibold text-slate-900 dark:text-white">
-                {watchlistUnit.unitName}
-              </div>
-              <div className="mt-1 text-xs font-mono-num text-slate-600 dark:text-slate-300">
-                {watchlistUnit.remainingTotal < 0
-                  ? `เกินงบ ฿${formatCurrencyTHB(Math.abs(watchlistUnit.remainingTotal), true)}`
-                  : `คงเหลืออีก ฿${formatCurrencyTHB(watchlistUnit.remainingTotal, true)}`}
-              </div>
-            </>
+            (() => {
+              const remainingItemsCount =
+                watchlistUnit.inProgressCount + watchlistUnit.plannedCount;
+              return (
+                <>
+                  <div
+                    className={`mt-2 font-mono-num text-2xl font-bold ${
+                      watchlistUnit.remainingTotal < 0
+                        ? 'text-rose-600 dark:text-rose-300'
+                        : 'text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {formatPercent(watchlistUnit.disbursementPct)}
+                  </div>
+                  <div className="mt-1.5 truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {watchlistUnit.unitName}
+                  </div>
+                  <div className="mt-1 text-xs font-mono-num text-slate-600 dark:text-slate-300">
+                    {watchlistUnit.remainingTotal < 0
+                      ? `เกินงบ ฿${formatCurrencyTHB(Math.abs(watchlistUnit.remainingTotal), true)}`
+                      : `คงเหลืออีก ฿${formatCurrencyTHB(watchlistUnit.remainingTotal, true)}`}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-mono-num font-semibold text-amber-700 dark:text-amber-300">
+                      เหลืออีก {remainingItemsCount} รายการ
+                    </span>
+                    <span className="text-slate-400 dark:text-slate-500">·</span>
+                    <span className="font-mono-num text-[11px]">
+                      กำลังทำ {watchlistUnit.inProgressCount} / รอ {watchlistUnit.plannedCount}{' '}
+                      (จาก {watchlistUnit.projectCount} รายการ)
+                    </span>
+                  </div>
+                </>
+              );
+            })()
           ) : (
             <>
               <div className="mt-2 text-2xl font-bold text-slate-400 dark:text-slate-500">-</div>
@@ -691,7 +712,8 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
           <div className="flex items-center gap-2">
             <Building2 className="h-4 w-4 text-blue-600 dark:text-blue-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              เปรียบเทียบการใช้งบประมาณรายหน่วยงาน / สังกัด (คลิกเพื่อกรอง)
+              เปรียบเทียบการใช้งบประมาณรายหน่วยงาน / สังกัด{' '}
+              <span className="no-print">(คลิกเพื่อกรอง)</span>
             </h3>
           </div>
           {centralCeiling > 0 && (
@@ -759,20 +781,20 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                 </div>
 
                 {/* Proportional Track */}
-                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div className="print-bar-track mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                   {row.allocatedTotal > 0 ? (
                     <div
                       className="h-full rounded-full bg-slate-300/80 dark:bg-slate-700"
                       style={{ width: `${allocatedWidthPct}%` }}
                     >
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${fillBarColor}`}
+                        className={`print-bar-fill h-full rounded-full transition-all duration-300 ${fillBarColor}`}
                         style={{ width: `${fillPct}%` }}
                       />
                     </div>
                   ) : row.disbursedTotal > 0 ? (
                     <div
-                      className={`h-full rounded-full ${fillBarColor}`}
+                      className={`print-bar-fill h-full rounded-full ${fillBarColor}`}
                       style={{
                         width: `${Math.min(100, (row.disbursedTotal / maxUnitScale) * 100)}%`,
                       }}
@@ -1162,7 +1184,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                     สรุปสถานะการดำเนินงาน
                   </h3>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  <p className="no-print text-[11px] text-slate-600 dark:text-slate-300">
                     คลิกเลือกสถานะเพื่อดูรายการเชื่อมโยงกับ 7 ระยะ
                   </p>
                 </div>
@@ -1171,7 +1193,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                 <button
                   type="button"
                   onClick={() => setTrackerStatusFilter('ALL')}
-                  className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="no-print rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   ทั้งหมด
                 </button>
@@ -1191,7 +1213,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         prev === item.status ? 'ALL' : item.status
                       )
                     }
-                    className={`block w-full rounded-lg border p-2.5 text-left transition-colors ${
+                    className={`print-avoid-break block w-full rounded-lg border p-2.5 text-left transition-colors ${
                       isActive
                         ? 'border-teal-600 bg-teal-50/75 ring-1 ring-teal-500/30 dark:border-teal-500 dark:bg-teal-950/40'
                         : 'border-slate-200/80 bg-slate-50/50 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:bg-slate-800/60'
@@ -1206,18 +1228,18 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                       </span>
                       <span className="inline-flex items-center gap-1 font-mono-num text-slate-700 dark:text-slate-200">
                         <strong>{item.count}</strong> ({formatPercent(item.sharePct)})
-                        <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                        <ChevronRight className="no-print h-3.5 w-3.5 text-slate-400" />
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                    <div className="print-bar-track mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                       <div
-                        className={`h-full rounded-full transition-all duration-300 ${item.barClass}`}
+                        className={`print-bar-fill h-full rounded-full transition-all duration-300 ${item.barClass}`}
                         style={{ width: `${item.count > 0 ? Math.max(3, item.sharePct) : 0}%` }}
                       />
                     </div>
                     <div className="mt-1 flex items-center justify-between font-mono-num text-[11px] text-slate-600 dark:text-slate-300">
                       <span>งบประมาณ ฿{formatCompactTHB(item.amount)}</span>
-                      <span className="text-[10px] text-teal-700 dark:text-teal-300">
+                      <span className="no-print text-[10px] text-teal-700 dark:text-teal-300">
                         {isActive ? 'กำลังกรองสถานะนี้' : 'คลิกดูรายการ'}
                       </span>
                     </div>
@@ -1330,7 +1352,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         .getElementById('executive-tracker-table')
                         ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }}
-                    className={`flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
+                    className={`print-avoid-break flex flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
                       active
                         ? 'border-blue-600 bg-blue-50/80 ring-1 ring-blue-500/30 dark:border-blue-500 dark:bg-blue-950/50'
                         : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-950/40 dark:hover:bg-slate-800/60'
@@ -1347,15 +1369,15 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         {formatPercent(item.sharePct)}
                       </span>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                    <div className="print-bar-track mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                       <div
-                        className={`h-full rounded-full ${barClass}`}
+                        className={`print-bar-fill h-full rounded-full ${barClass}`}
                         style={{ width: `${item.count > 0 ? Math.max(8, item.sharePct) : 0}%` }}
                       />
                     </div>
                     <div className="mt-1.5 flex items-center justify-between gap-1 font-mono-num text-[10px] text-slate-600 dark:text-slate-300">
                       <span className="truncate">฿{formatCompactTHB(item.planned)}</span>
-                      <span className="shrink-0 text-blue-700 dark:text-blue-300">
+                      <span className="no-print shrink-0 text-blue-700 dark:text-blue-300">
                         {active ? 'เลือกอยู่' : 'เจาะดู'}
                       </span>
                     </div>
@@ -1539,27 +1561,33 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
 
                         <td className="px-3 py-3 align-top">
                           {onUpdateProjectTracking ? (
-                            <select
-                              aria-label={`ขั้นตอนติดตาม/ความก้าวหน้า ${rec.title}`}
-                              value={tracking.stage}
-                              onChange={(e) => {
-                                const nextStage = e.target.value as ProjectTrackingStage;
-                                const meta = PROJECT_TRACKING_STAGES.find(
-                                  (s) => s.stage === nextStage
-                                );
-                                onUpdateProjectTracking(rec.id, {
-                                  trackingStage: nextStage,
-                                  progressPct: meta?.defaultPct ?? tracking.progressPct,
-                                });
-                              }}
-                              className="min-h-[32px] w-full rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              {PROJECT_TRACKING_STAGES.map((s) => (
-                                <option key={s.stage} value={s.stage}>
-                                  {s.shortLabel}
-                                </option>
-                              ))}
-                            </select>
+                            <>
+                              <select
+                                aria-label={`ขั้นตอนติดตาม/ความก้าวหน้า ${rec.title}`}
+                                value={tracking.stage}
+                                onChange={(e) => {
+                                  const nextStage = e.target.value as ProjectTrackingStage;
+                                  const meta = PROJECT_TRACKING_STAGES.find(
+                                    (s) => s.stage === nextStage
+                                  );
+                                  onUpdateProjectTracking(rec.id, {
+                                    trackingStage: nextStage,
+                                    progressPct: meta?.defaultPct ?? tracking.progressPct,
+                                  });
+                                }}
+                                className="no-print min-h-[32px] w-full rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                              >
+                                {PROJECT_TRACKING_STAGES.map((s) => (
+                                  <option key={s.stage} value={s.stage}>
+                                    {s.shortLabel}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="print-only text-[11px] font-semibold">
+                                {PROJECT_TRACKING_STAGES.find((s) => s.stage === tracking.stage)
+                                  ?.shortLabel || tracking.stage}
+                              </div>
+                            </>
                           ) : (
                             <div className="font-medium text-slate-900 dark:text-white">
                               {PROJECT_TRACKING_STAGES.find((s) => s.stage === tracking.stage)
@@ -1570,28 +1598,33 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
 
                         <td className="px-3 py-3 align-top">
                           {onUpdateProjectTracking ? (
-                            <select
-                              aria-label={`ระดับความเร่งด่วน ${rec.title}`}
-                              value={tracking.riskLevel}
-                              onChange={(e) =>
-                                onUpdateProjectTracking(rec.id, {
-                                  riskLevel: e.target.value as ProjectRiskLevel,
-                                })
-                              }
-                              className={`min-h-[32px] w-full rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
-                                tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
-                                  ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
-                                  : tracking.riskLevel === 'เฝ้าระวัง'
-                                    ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
-                                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              }`}
-                            >
-                              {PROJECT_RISK_LEVELS.map((lvl) => (
-                                <option key={lvl} value={lvl}>
-                                  {lvl}
-                                </option>
-                              ))}
-                            </select>
+                            <>
+                              <select
+                                aria-label={`ระดับความเร่งด่วน ${rec.title}`}
+                                value={tracking.riskLevel}
+                                onChange={(e) =>
+                                  onUpdateProjectTracking(rec.id, {
+                                    riskLevel: e.target.value as ProjectRiskLevel,
+                                  })
+                                }
+                                className={`no-print min-h-[32px] w-full rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
+                                  tracking.riskLevel === 'เร่งด่วน/ล่าช้า'
+                                    ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300'
+                                    : tracking.riskLevel === 'เฝ้าระวัง'
+                                      ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                      : 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                }`}
+                              >
+                                {PROJECT_RISK_LEVELS.map((lvl) => (
+                                  <option key={lvl} value={lvl}>
+                                    {lvl}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="print-only text-[11px] font-bold">
+                                ระดับ: {tracking.riskLevel}
+                              </div>
+                            </>
                           ) : (
                             <span className="font-semibold">{tracking.riskLevel}</span>
                           )}
@@ -1623,30 +1656,35 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                         <td className="px-3 py-3 align-top">
                           <div className="flex items-start gap-1.5">
                             {onUpdateProjectTracking ? (
-                              <input
-                                type="text"
-                                value={noteVal}
-                                onChange={(e) =>
-                                  setNoteDrafts((prev) => ({
-                                    ...prev,
-                                    [rec.id]: e.target.value,
-                                  }))
-                                }
-                                onBlur={() => {
-                                  if (noteVal !== (rec.executiveNote || '')) {
-                                    onUpdateProjectTracking(rec.id, {
-                                      executiveNote: noteVal.trim(),
-                                    });
+                              <>
+                                <input
+                                  type="text"
+                                  value={noteVal}
+                                  onChange={(e) =>
+                                    setNoteDrafts((prev) => ({
+                                      ...prev,
+                                      [rec.id]: e.target.value,
+                                    }))
                                   }
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.currentTarget.blur();
-                                  }
-                                }}
-                                placeholder="บันทึกข้อสั่งการผู้บริหาร..."
-                                className="min-h-[32px] flex-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
-                              />
+                                  onBlur={() => {
+                                    if (noteVal !== (rec.executiveNote || '')) {
+                                      onUpdateProjectTracking(rec.id, {
+                                        executiveNote: noteVal.trim(),
+                                      });
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.currentTarget.blur();
+                                    }
+                                  }}
+                                  placeholder="บันทึกข้อสั่งการผู้บริหาร..."
+                                  className="no-print min-h-[32px] flex-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
+                                />
+                                <div className="print-only flex-1 whitespace-normal text-[11px] leading-snug">
+                                  {noteVal || '-'}
+                                </div>
+                              </>
                             ) : (
                               <span className="flex-1 text-[11px] text-slate-700 dark:text-slate-200">
                                 {rec.executiveNote || '-'}
@@ -1777,7 +1815,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                     <span className="text-right font-mono-num font-bold text-slate-900 dark:text-white">
                       ฿{formatCurrencyTHB(item.amount, true)}
                     </span>
-                    <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                    <ChevronRight className="no-print h-3.5 w-3.5 text-slate-400" />
                   </div>
                 </button>
               ))}

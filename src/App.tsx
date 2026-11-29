@@ -1127,7 +1127,7 @@ export default function App() {
       />
 
       {/* Sticky Compact Top Header with Left Off-Canvas Trigger */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
+      <header className="print-header sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -1376,7 +1376,7 @@ export default function App() {
               aria-label="สรุปวงเงินงบประมาณ"
               className="grid grid-cols-1 gap-4 md:grid-cols-3"
             >
-              <div className="rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 p-5 text-white shadow-sm">
+              <div className="print-kpi-card print-kpi-blue rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 p-5 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="text-xs font-medium text-blue-100">
@@ -1386,7 +1386,7 @@ export default function App() {
                       ฿{formatCurrencyTHB(summary.totalBudget, true)}
                     </div>
                   </div>
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                  <div className="print-kpi-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
                     <Wallet className="h-5 w-5 text-white" />
                   </div>
                 </div>
@@ -1398,7 +1398,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 p-5 text-white shadow-sm">
+              <div className="print-kpi-card print-kpi-rose rounded-2xl bg-gradient-to-br from-rose-500 to-pink-600 p-5 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="text-xs font-medium text-rose-100">เบิกจ่าย</div>
@@ -1406,7 +1406,7 @@ export default function App() {
                       ฿{formatCurrencyTHB(summary.totalDisbursed, true)}
                     </div>
                   </div>
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                  <div className="print-kpi-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
                     <Receipt className="h-5 w-5 text-white" />
                   </div>
                 </div>
@@ -1415,7 +1415,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-5 text-white shadow-sm">
+              <div className="print-kpi-card print-kpi-emerald rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-5 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="text-xs font-medium text-emerald-100">คงเหลือ</div>
@@ -1423,7 +1423,7 @@ export default function App() {
                       ฿{formatCurrencyTHB(summary.remainingBudget, true)}
                     </div>
                   </div>
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
+                  <div className="print-kpi-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/15">
                     <Coins className="h-5 w-5 text-white" />
                   </div>
                 </div>
@@ -1476,7 +1476,7 @@ export default function App() {
       </main>
 
       {/* Bottom Copyright Banner */}
-      <footer className="mt-8 border-t border-slate-200 bg-white/90 px-4 py-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
+      <footer className="print-footer mt-8 border-t border-slate-200 bg-white/90 px-4 py-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
         <div className="mx-auto max-w-[1440px]">
           © 2026 สถาบันการพัฒนาชุมชน กลุ่มงานประสานแผนและยุทธศาสตร์ - All Rights Reserved.
         </div>
