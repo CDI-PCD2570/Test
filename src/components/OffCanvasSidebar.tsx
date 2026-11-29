@@ -24,6 +24,7 @@ interface OffCanvasSidebarProps {
   selectedYear: FiscalYear;
   filteredCount: number;
   connection: SheetConnectionInfo | null;
+  attachedDbSyncedAt?: string | null;
   hasUnsyncedChanges: boolean;
   isSyncing: boolean;
   isDark: boolean;
@@ -38,6 +39,7 @@ interface OffCanvasSidebarProps {
   onPullFromSheets: () => void;
   onPushToSheets: () => void;
   onDisconnectSheet: () => void;
+  onRefreshAttachedDb?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -47,6 +49,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   selectedYear,
   filteredCount,
   connection,
+  attachedDbSyncedAt,
   hasUnsyncedChanges,
   isSyncing,
   isDark,
@@ -61,6 +64,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   onPullFromSheets,
   onPushToSheets,
   onDisconnectSheet,
+  onRefreshAttachedDb,
   onToggleTheme,
 }) => {
   useEffect(() => {
@@ -265,6 +269,31 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
                 </div>
               </button>
 
+              {!connection && onRefreshAttachedDb && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <span className="truncate">ฐานข้อมูลไฟล์ S01</span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-blue-700/80 dark:text-blue-300/80">
+                        เชื่อมต่ออัปเดตทันที · {formatThaiDateTime(attachedDbSyncedAt ?? null)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onRefreshAttachedDb}
+                      disabled={isSyncing}
+                      className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:bg-slate-800 dark:text-blue-300"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
+                      อัปเดต
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {connection && (
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center gap-1.5">
@@ -364,7 +393,10 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
               <span className="truncate">เชื่อมต่อ Real-Time อยู่</span>
             </div>
           ) : (
-            <span>โหมดข้อมูลในเครื่อง · พร้อมเชื่อม Sheet</span>
+            <div className="flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
+              <Radio className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">เชื่อมต่อฐานข้อมูลไฟล์ S01 ตลอดเวลา</span>
+            </div>
           )}
         </div>
       </aside>
