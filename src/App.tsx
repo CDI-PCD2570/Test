@@ -1600,6 +1600,8 @@ export default function App() {
               onSelectUnit={(unitId) => setSelectedUnitId(unitId)}
               onUpdateProjectTracking={handleUpdateProjectTracking}
               onEditRecord={(rec) => setEditingRecord(rec)}
+              onConfirmInlineEdit={handleConfirmEditRecord}
+              sheetTabName={connection?.tabName || 'Sheet1'}
               onOpenTrackingView={() => {
                 setActiveView('tracking');
                 window.scrollTo({ top: 0, behavior: 'smooth' });

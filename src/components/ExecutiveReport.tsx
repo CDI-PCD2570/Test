@@ -14,11 +14,13 @@ import {
   Clock,
   ExternalLink,
   Eye,
+  FileSpreadsheet,
   FileText,
   Layers,
   MapPin,
   PencilLine,
   Printer,
+  Save,
   Search,
   TrendingUp,
   Users,
@@ -63,6 +65,8 @@ interface ExecutiveReportProps {
     }
   ) => void;
   onEditRecord?: (record: BudgetRecord) => void;
+  onConfirmInlineEdit?: (updatedRecord: BudgetRecord, originalRecord: BudgetRecord) => Promise<void> | void;
+  sheetTabName?: string;
   onOpenTrackingView?: () => void;
 }
 
@@ -129,6 +133,8 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   onSelectUnit,
   onUpdateProjectTracking,
   onEditRecord,
+  onConfirmInlineEdit,
+  sheetTabName,
   onOpenTrackingView,
 }) => {
   const [detailTab, setDetailTab] = useState<'units' | 'sections' | 'approval' | 'categories'>('units');
@@ -138,6 +144,104 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   const [trackerSearch, setTrackerSearch] = useState('');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [inlineSheetMode, setInlineSheetMode] = useState(false);
+  const [inlineDrafts, setInlineDrafts] = useState<
+    Record<
+      string,
+      {
+        title?: string;
+        unitId?: string;
+        receivedDate?: string;
+        approvalStatus?: string;
+        plannedInput?: string;
+        disbursedInput?: string;
+        keyIssue?: string;
+        nextStep?: string;
+      }
+    >
+  >({});
+  const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
+
+  const activeTabLabel = sheetTabName || 'Sheet 1';
+
+  const updateInlineDraft = (
+    recId: string,
+    patch: {
+      title?: string;
+      unitId?: string;
+      receivedDate?: string;
+      approvalStatus?: string;
+      plannedInput?: string;
+      disbursedInput?: string;
+      keyIssue?: string;
+      nextStep?: string;
+    }
+  ) => {
+    setInlineDrafts((prev) => ({
+      ...prev,
+      [recId]: {
+        ...(prev[recId] || {}),
+        ...patch,
+      },
+    }));
+  };
+
+  const handleCommitInlineRow = async (rec: BudgetRecord) => {
+    const draft = inlineDrafts[rec.id];
+    if (!draft || !onConfirmInlineEdit) return;
+
+    const nextTitle = (draft.title !== undefined ? draft.title : rec.title).trim();
+    if (!nextTitle) return;
+
+    const nextUnit = units.find((u) => u.id === (draft.unitId || rec.unitId)) || units[0];
+    const parsedPlan =
+      draft.plannedInput !== undefined
+        ? parseFloat(draft.plannedInput.replace(/,/g, '').trim())
+        : rec.plannedAmount;
+    const parsedDisb =
+      draft.disbursedInput !== undefined
+        ? parseFloat(draft.disbursedInput.replace(/,/g, '').trim())
+        : rec.disbursedAmount;
+
+    const nextPlanned =
+      Number.isFinite(parsedPlan) && parsedPlan >= 0
+        ? Math.round(parsedPlan * 100) / 100
+        : rec.plannedAmount;
+    const nextDisbursed =
+      Number.isFinite(parsedDisb) && parsedDisb >= 0
+        ? Math.round(parsedDisb * 100) / 100
+        : rec.disbursedAmount;
+
+    const updatedRecord: BudgetRecord = {
+      ...rec,
+      title: nextTitle,
+      unitId: nextUnit?.id || rec.unitId,
+      unitName: nextUnit?.name || rec.unitName,
+      receivedDate:
+        draft.receivedDate !== undefined ? draft.receivedDate.trim() : rec.receivedDate,
+      approvalStatus:
+        draft.approvalStatus !== undefined ? draft.approvalStatus.trim() : rec.approvalStatus,
+      plannedAmount: nextPlanned,
+      disbursedAmount: nextDisbursed,
+      recordType:
+        nextDisbursed > 0 || rec.isCompleted ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
+      keyIssue: draft.keyIssue !== undefined ? draft.keyIssue.trim() : rec.keyIssue,
+      nextStep: draft.nextStep !== undefined ? draft.nextStep.trim() : rec.nextStep,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setSavingInlineId(rec.id);
+    try {
+      await onConfirmInlineEdit(updatedRecord, rec);
+      setInlineDrafts((prev) => {
+        const next = { ...prev };
+        delete next[rec.id];
+        return next;
+      });
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
 
   const centralCeiling = useMemo(
     () =>
@@ -1451,6 +1555,25 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                   ล้างตัวกรองทั้งหมด
                 </button>
               )}
+              {onConfirmInlineEdit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInlineSheetMode((v) => !v);
+                    setInlineDrafts({});
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    inlineSheetMode
+                      ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'border-emerald-300 bg-emerald-50/80 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  }`}
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  {inlineSheetMode
+                    ? `ปิดโหมดแก้ไขตาราง (${activeTabLabel})`
+                    : `แก้ไขบนตาราง (${activeTabLabel})`}
+                </button>
+              )}
               {onOpenTrackingView && (
                 <button
                   type="button"
@@ -1463,6 +1586,16 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
               )}
             </div>
           </div>
+
+          {inlineSheetMode && (
+            <div className="no-print mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3.5 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <span>
+                <strong>โหมดแก้ไขตาราง {activeTabLabel} โดยตรง:</strong>{' '}
+                แก้ไขชื่อโครงการ กลุ่มงาน วันที่รับเรื่อง สถานะปัจจุบัน ประเด็นสำคัญ ขั้นตอนต่อไป และงบประมาณในแถวที่ต้องการ แล้วกด{' '}
+                <strong>&ldquo;ยืนยันอัปเดต&rdquo;</strong> เพื่อบันทึกและส่งข้อมูลกลับ Google Sheet ทันที
+              </span>
+            </div>
+          )}
 
           {/* Detailed Project Tracker Table */}
           <div className="mt-3 overflow-x-auto">
@@ -1493,11 +1626,18 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                       noteDrafts[rec.id] !== undefined
                         ? noteDrafts[rec.id]
                         : rec.executiveNote || '';
+                    const draft = inlineDrafts[rec.id];
+                    const hasInlineChanges = Boolean(draft && Object.keys(draft).length > 0);
+                    const isSavingRow = savingInlineId === rec.id;
 
                     return (
                       <tr
                         key={rec.id}
-                        className="transition-colors hover:bg-slate-50/90 dark:hover:bg-slate-800/40"
+                        className={`transition-colors ${
+                          hasInlineChanges
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                            : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/40'
+                        }`}
                       >
                         <td className="px-3 py-3 align-top whitespace-nowrap font-mono-num">
                           <div className="font-semibold text-slate-900 dark:text-white">
@@ -1506,59 +1646,134 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                           <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
                             {rec.targetQuarter ? `Q${rec.targetQuarter}` : formatThaiDate(rec.actionDate)}
                           </div>
-                          {rec.receivedDate && (
-                            <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                              รับเรื่อง {rec.receivedDate}
-                            </div>
+                          {inlineSheetMode ? (
+                            <input
+                              type="text"
+                              aria-label={`วันที่รับเรื่อง ${rec.title}`}
+                              value={
+                                draft?.receivedDate !== undefined
+                                  ? draft.receivedDate
+                                  : rec.receivedDate || ''
+                              }
+                              onChange={(e) =>
+                                updateInlineDraft(rec.id, { receivedDate: e.target.value })
+                              }
+                              placeholder="รับเรื่อง (เช่น 19.10.69)"
+                              className="mt-1 w-[108px] rounded border border-slate-300 bg-white px-1.5 py-1 text-[11px] text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                            />
+                          ) : (
+                            rec.receivedDate && (
+                              <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                                รับเรื่อง {rec.receivedDate}
+                              </div>
+                            )
                           )}
                         </td>
 
-                        <td className="px-3 py-3 align-top max-w-[310px]">
-                          <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
-                            {rec.unitName}
-                          </div>
-                          {rec.parentTitle && (
-                            <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                              {rec.parentTitle}
+                        <td className="px-3 py-3 align-top max-w-[330px]">
+                          {inlineSheetMode ? (
+                            <div className="space-y-1.5">
+                              <select
+                                aria-label={`กลุ่มงาน ${rec.title}`}
+                                value={draft?.unitId || rec.unitId}
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { unitId: e.target.value })
+                                }
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300"
+                              >
+                                {units.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                aria-label={`ชื่อโครงการ ${rec.title}`}
+                                value={draft?.title !== undefined ? draft.title : rec.title}
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { title: e.target.value })
+                                }
+                                className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                              />
+                              <input
+                                type="text"
+                                aria-label={`ประเด็นสำคัญ ${rec.title}`}
+                                value={
+                                  draft?.keyIssue !== undefined
+                                    ? draft.keyIssue
+                                    : rec.keyIssue || ''
+                                }
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { keyIssue: e.target.value })
+                                }
+                                placeholder="ประเด็นสำคัญ..."
+                                className="w-full rounded border border-amber-200 bg-amber-50/40 px-2 py-1 text-[11px] text-amber-900 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none dark:border-amber-900/60 dark:bg-slate-800 dark:text-amber-200"
+                              />
+                              <input
+                                type="text"
+                                aria-label={`ขั้นตอนต่อไป ${rec.title}`}
+                                value={
+                                  draft?.nextStep !== undefined
+                                    ? draft.nextStep
+                                    : rec.nextStep || ''
+                                }
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { nextStep: e.target.value })
+                                }
+                                placeholder="ขั้นตอนต่อไป..."
+                                className="w-full rounded border border-indigo-200 bg-indigo-50/40 px-2 py-1 text-[11px] text-indigo-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none dark:border-indigo-900/60 dark:bg-slate-800 dark:text-indigo-200"
+                              />
                             </div>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setSelectedProjectId(rec.id)}
-                            className="mt-0.5 text-left font-semibold text-slate-900 leading-snug hover:text-blue-700 hover:underline dark:text-white dark:hover:text-blue-300"
-                          >
-                            {rec.title}
-                          </button>
-                          {(rec.venue || rec.targetGroup) && (
-                            <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                              {rec.venue && (
-                                <span className="inline-flex items-center gap-1">
-                                  <MapPin className="h-3 w-3 shrink-0" />
-                                  {rec.venue}
-                                </span>
+                          ) : (
+                            <>
+                              <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                                {rec.unitName}
+                              </div>
+                              {rec.parentTitle && (
+                                <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                                  {rec.parentTitle}
+                                </div>
                               )}
-                              {rec.targetGroup && (
-                                <span className="inline-flex items-center gap-1">
-                                  <Users className="h-3 w-3 shrink-0" />
-                                  {rec.targetGroup}
-                                </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedProjectId(rec.id)}
+                                className="mt-0.5 text-left font-semibold text-slate-900 leading-snug hover:text-blue-700 hover:underline dark:text-white dark:hover:text-blue-300"
+                              >
+                                {rec.title}
+                              </button>
+                              {(rec.venue || rec.targetGroup) && (
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                                  {rec.venue && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <MapPin className="h-3 w-3 shrink-0" />
+                                      {rec.venue}
+                                    </span>
+                                  )}
+                                  {rec.targetGroup && (
+                                    <span className="inline-flex items-center gap-1">
+                                      <Users className="h-3 w-3 shrink-0" />
+                                      {rec.targetGroup}
+                                    </span>
+                                  )}
+                                </div>
                               )}
-                            </div>
-                          )}
-                          {rec.keyIssue && (
-                            <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
-                              ประเด็นสำคัญ: {rec.keyIssue}
-                            </div>
-                          )}
-                          {rec.nextStep && (
-                            <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
-                              ขั้นตอนต่อไป: {rec.nextStep}
-                            </div>
-                          )}
-                          {!rec.nextStep && rec.outcomeSummary && (
-                            <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
-                              ผล: {rec.outcomeSummary}
-                            </div>
+                              {rec.keyIssue && (
+                                <div className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                  ประเด็นสำคัญ: {rec.keyIssue}
+                                </div>
+                              )}
+                              {rec.nextStep && (
+                                <div className="mt-0.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+                                  ขั้นตอนต่อไป: {rec.nextStep}
+                                </div>
+                              )}
+                              {!rec.nextStep && rec.outcomeSummary && (
+                                <div className="mt-1 text-[11px] text-teal-700 dark:text-teal-300">
+                                  ผล: {rec.outcomeSummary}
+                                </div>
+                              )}
+                            </>
                           )}
                         </td>
 
@@ -1631,29 +1846,87 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                           ) : (
                             <span className="font-semibold">{tracking.riskLevel}</span>
                           )}
-                          <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
-                            สถานะ: {rec.approvalStatus || '-'}
-                          </div>
-                          {(rec.receivedDate || rec.sentFromPlanDate || rec.scheduleText) && (
-                            <div className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-300">
-                              {rec.receivedDate
-                                ? `รับเรื่อง ${rec.receivedDate}`
-                                : rec.sentFromPlanDate
-                                  ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}`
-                                  : ''}
-                              {!rec.receivedDate && rec.sentFromPlanDate && rec.scheduleText ? ' · ' : ''}
-                              {!rec.receivedDate && rec.scheduleText ? rec.scheduleText : ''}
-                            </div>
+                          {inlineSheetMode ? (
+                            <input
+                              type="text"
+                              aria-label={`สถานะปัจจุบัน ${rec.title}`}
+                              value={
+                                draft?.approvalStatus !== undefined
+                                  ? draft.approvalStatus
+                                  : rec.approvalStatus || ''
+                              }
+                              onChange={(e) =>
+                                updateInlineDraft(rec.id, { approvalStatus: e.target.value })
+                              }
+                              placeholder="สถานะปัจจุบัน (เช่น ตรวจสอบภายใน)"
+                              className="mt-1.5 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                            />
+                          ) : (
+                            <>
+                              <div className="mt-1.5 text-[11px] font-medium text-slate-800 dark:text-slate-100">
+                                สถานะ: {rec.approvalStatus || '-'}
+                              </div>
+                              {(rec.receivedDate || rec.sentFromPlanDate || rec.scheduleText) && (
+                                <div className="mt-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                                  {rec.receivedDate
+                                    ? `รับเรื่อง ${rec.receivedDate}`
+                                    : rec.sentFromPlanDate
+                                      ? `ออก กง.ปสผ. ${rec.sentFromPlanDate}`
+                                      : ''}
+                                  {!rec.receivedDate && rec.sentFromPlanDate && rec.scheduleText
+                                    ? ' · '
+                                    : ''}
+                                  {!rec.receivedDate && rec.scheduleText ? rec.scheduleText : ''}
+                                </div>
+                              )}
+                            </>
                           )}
                         </td>
 
                         <td className="px-3 py-3 align-top text-right whitespace-nowrap font-mono-num">
-                          <div className="font-semibold text-blue-700 dark:text-blue-300">
-                            {formatCurrencyTHB(rec.plannedAmount || rec.disbursedAmount, true)}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-300">
-                            เบิก {formatCurrencyTHB(rec.disbursedAmount, true)}
-                          </div>
+                          {inlineSheetMode ? (
+                            <div className="space-y-1 text-right">
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                aria-label={`งบประมาณรวม ${rec.title}`}
+                                value={
+                                  draft?.plannedInput !== undefined
+                                    ? draft.plannedInput
+                                    : String(rec.plannedAmount ?? 0)
+                                }
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { plannedInput: e.target.value })
+                                }
+                                className="w-[115px] rounded border border-blue-300 bg-white px-2 py-1 text-right font-mono-num text-[11px] font-semibold text-blue-700 focus:border-blue-600 focus:outline-none dark:border-blue-800 dark:bg-slate-800 dark:text-blue-300"
+                              />
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                aria-label={`เบิกจ่าย ${rec.title}`}
+                                value={
+                                  draft?.disbursedInput !== undefined
+                                    ? draft.disbursedInput
+                                    : String(rec.disbursedAmount ?? 0)
+                                }
+                                onChange={(e) =>
+                                  updateInlineDraft(rec.id, { disbursedInput: e.target.value })
+                                }
+                                className="w-[115px] rounded border border-rose-200 bg-white px-2 py-1 text-right font-mono-num text-[11px] text-rose-600 focus:border-rose-500 focus:outline-none dark:border-rose-900 dark:bg-slate-800 dark:text-rose-300"
+                              />
+                            </div>
+                          ) : (
+                            <>
+                              <div className="font-semibold text-blue-700 dark:text-blue-300">
+                                {formatCurrencyTHB(rec.plannedAmount || rec.disbursedAmount, true)}
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-rose-600 dark:text-rose-300">
+                                เบิก {formatCurrencyTHB(rec.disbursedAmount, true)}
+                              </div>
+                            </>
+                          )}
                         </td>
 
                         <td className="px-3 py-3 align-top">
@@ -1714,6 +1987,36 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                               เชิงลึก
                             </button>
                           </div>
+
+                          {inlineSheetMode && hasInlineChanges && (
+                            <div className="no-print mt-2 flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isSavingRow}
+                                onClick={() =>
+                                  setInlineDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[rec.id];
+                                    return next;
+                                  })
+                                }
+                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                              >
+                                ยกเลิก
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingRow}
+                                onClick={() => handleCommitInlineRow(rec)}
+                                className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                <Save className="h-3 w-3" />
+                                {isSavingRow
+                                  ? 'กำลังอัปเดต...'
+                                  : `ยืนยันอัปเดต ${activeTabLabel}`}
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );

@@ -84,14 +84,14 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
     }
     if (connection) {
       setUrlInput(connection.spreadsheetId);
-      setTabNameInput(connection.tabName || '');
+      setTabNameInput(connection.tabName || 'Sheet1');
       setTitleInput(connection.spreadsheetTitle || '');
       setAppsScriptInput(connection.appsScriptUrl || '');
       setAutoSyncEnabled(connection.autoSyncEnabled ?? true);
       setPollIntervalSec(connection.pollIntervalSec ?? 15);
     } else {
       setUrlInput('');
-      setTabNameInput('');
+      setTabNameInput('Sheet1');
       setTitleInput('');
       setAppsScriptInput('');
       setAutoSyncEnabled(true);
@@ -249,16 +249,33 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                     htmlFor="sheet-tab-input"
                     className="block text-xs font-medium text-slate-700 dark:text-slate-200"
                   >
-                    ชื่อแท็บชีตที่ต้องการอ่าน (ค่าเริ่มต้น: แท็บแรก)
+                    ชื่อแท็บชีตที่ต้องการเชื่อม/แก้ไข (ค่าเริ่มต้น: Sheet1)
                   </label>
                   <input
                     id="sheet-tab-input"
                     type="text"
                     value={tabNameInput}
                     onChange={(e) => setTabNameInput(e.target.value)}
-                    placeholder="เช่น แผนงานและเบิกจ่าย หรือ สถานะโครงการ"
+                    placeholder="เช่น Sheet1 หรือ sheet 1"
                     className="mt-1.5 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
                   />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="text-slate-500 dark:text-slate-400">เลือกด่วน:</span>
+                    {['Sheet1', 'sheet 1', 'แผนงานและเบิกจ่าย'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTabNameInput(preset)}
+                        className={`rounded border px-2 py-0.5 font-medium transition-colors ${
+                          tabNameInput === preset
+                            ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -454,16 +471,32 @@ export const SheetsModal: React.FC<SheetsModalProps> = ({
                       htmlFor="edit-sheet-tab"
                       className="block text-[11px] font-medium text-slate-700 dark:text-slate-200"
                     >
-                      ชื่อแท็บ (Tab Name)
+                      ชื่อแท็บ (Tab Name — รองรับ Sheet1 / sheet 1)
                     </label>
                     <input
                       id="edit-sheet-tab"
                       type="text"
                       value={tabNameInput}
                       onChange={(e) => setTabNameInput(e.target.value)}
-                      placeholder="เว้นว่างเพื่ออ่านแท็บแรก"
+                      placeholder="เช่น Sheet1 หรือ sheet 1"
                       className="mt-1 min-h-[36px] w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"
                     />
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      {['Sheet1', 'sheet 1', 'แผนงานและเบิกจ่าย'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setTabNameInput(preset)}
+                          className={`rounded border px-2 py-0.5 font-medium transition-colors ${
+                            tabNameInput === preset
+                              ? 'border-blue-500 bg-blue-50 text-blue-700 dark:border-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 

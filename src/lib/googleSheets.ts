@@ -201,7 +201,7 @@ function normalizeRiskLevel(raw: string): ProjectRiskLevel | undefined {
   return undefined;
 }
 
-async function fetchPublicCsvTab(params: {
+async function fetchCsvOnce(params: {
   spreadsheetId: string;
   gid?: string;
   tabName?: string;
@@ -250,6 +250,50 @@ async function fetchPublicCsvTab(params: {
   );
 
   return { csvText, matrix };
+}
+
+async function fetchPublicCsvTab(params: {
+  spreadsheetId: string;
+  gid?: string;
+  tabName?: string;
+}): Promise<{ csvText: string; matrix: string[][] }> {
+  const requestedTab = (params.tabName || '').trim();
+  if (!requestedTab) {
+    return fetchCsvOnce(params);
+  }
+
+  try {
+    const first = await fetchCsvOnce(params);
+    if (first.matrix.length > 0) return first;
+  } catch (err) {
+    if (err instanceof SheetsApiError && err.status === 403) {
+      throw err;
+    }
+  }
+
+  // Handle common Sheet1 / Sheet 1 / sheet 1 naming differences automatically
+  if (/^sheet\s*1$/i.test(requestedTab)) {
+    const candidates = ['Sheet1', 'Sheet 1', 'sheet 1', 'sheet1'].filter(
+      (name) => name !== requestedTab
+    );
+    for (const candidate of candidates) {
+      try {
+        const res = await fetchCsvOnce({
+          spreadsheetId: params.spreadsheetId,
+          tabName: candidate,
+        });
+        if (res.matrix.length > 0) return res;
+      } catch {
+        // continue trying variants
+      }
+    }
+    return fetchCsvOnce({
+      spreadsheetId: params.spreadsheetId,
+      gid: params.gid || '0',
+    });
+  }
+
+  return fetchCsvOnce(params);
 }
 
 function isAppRecordsMatrix(matrix: string[][]): boolean {
@@ -553,37 +597,44 @@ export async function pushViaAppsScript(
     ...payload.units.map((u) => [u.id, u.code, u.name, u.division]),
   ];
 
+  const toCompactRecordPayload = (
+    r: BudgetRecord,
+    original?: { title?: string; itemNo?: string }
+  ) => ({
+    id: r.id,
+    originalTitle: original?.title || r.title,
+    originalItemNo: original?.itemNo ?? r.itemNo ?? '',
+    itemNo: r.itemNo || '',
+    title: r.title,
+    unitName: r.unitName,
+    budgetSection: r.budgetSection || '',
+    plannedAmount: r.plannedAmount,
+    disbursedAmount: r.disbursedAmount,
+    remainingAmount: Math.max(
+      0,
+      Math.round((r.plannedAmount - r.disbursedAmount) * 100) / 100
+    ),
+    status: r.status,
+    approvalStatus: r.approvalStatus || '',
+    trackingStage: resolveTrackingDetails(r).stage,
+    riskLevel: resolveTrackingDetails(r).riskLevel,
+    targetQuarter: r.targetQuarter || '',
+    receivedDate: r.receivedDate || '',
+    scheduleText: r.scheduleText || '',
+    venue: r.venue || '',
+    keyIssue: r.keyIssue || '',
+    nextStep: r.nextStep || '',
+    executiveNote: r.executiveNote || '',
+    documentRef: r.documentRef || '',
+    isCompleted: Boolean(r.isCompleted),
+    rowValues: mapRecordRow(r),
+  });
+
   const editedPayload = payload.editedRecord
-    ? {
-        id: payload.editedRecord.id,
-        originalTitle: payload.originalRecord?.title || payload.editedRecord.title,
-        originalItemNo: payload.originalRecord?.itemNo ?? payload.editedRecord.itemNo ?? '',
-        itemNo: payload.editedRecord.itemNo || '',
-        title: payload.editedRecord.title,
-        unitName: payload.editedRecord.unitName,
-        budgetSection: payload.editedRecord.budgetSection || '',
-        plannedAmount: payload.editedRecord.plannedAmount,
-        disbursedAmount: payload.editedRecord.disbursedAmount,
-        remainingAmount: Math.max(
-          0,
-          Math.round((payload.editedRecord.plannedAmount - payload.editedRecord.disbursedAmount) * 100) /
-            100
-        ),
-        status: payload.editedRecord.status,
-        approvalStatus: payload.editedRecord.approvalStatus || '',
-        trackingStage: resolveTrackingDetails(payload.editedRecord).stage,
-        riskLevel: resolveTrackingDetails(payload.editedRecord).riskLevel,
-        targetQuarter: payload.editedRecord.targetQuarter || '',
-        receivedDate: payload.editedRecord.receivedDate || '',
-        scheduleText: payload.editedRecord.scheduleText || '',
-        venue: payload.editedRecord.venue || '',
-        keyIssue: payload.editedRecord.keyIssue || '',
-        nextStep: payload.editedRecord.nextStep || '',
-        executiveNote: payload.editedRecord.executiveNote || '',
-        documentRef: payload.editedRecord.documentRef || '',
-        isCompleted: Boolean(payload.editedRecord.isCompleted),
-        rowValues: mapRecordRow(payload.editedRecord),
-      }
+    ? toCompactRecordPayload(payload.editedRecord, payload.originalRecord)
+    : undefined;
+  const recordsSummary = !payload.editedRecord
+    ? payload.records.map((r) => toCompactRecordPayload(r))
     : undefined;
 
   const res = await fetch(url, {
@@ -594,9 +645,10 @@ export async function pushViaAppsScript(
     body: JSON.stringify({
       action: 'syncAll',
       spreadsheetId: payload.spreadsheetId,
-      targetTabName: payload.targetTabName || '',
+      targetTabName: payload.targetTabName || 'Sheet1',
       targetGid: payload.targetGid || '',
       editedRecord: editedPayload,
+      recordsSummary,
       tabs: {
         [TAB_RECORDS]: recordRows,
         [TAB_CEILINGS]: ceilingRows,
@@ -638,7 +690,7 @@ function doPost(e) {
     var ss = payload.spreadsheetId ? SpreadsheetApp.openById(payload.spreadsheetId) : SpreadsheetApp.getActiveSpreadsheet();
     var updatedTab = '';
 
-    // 1. ตรวจสอบแท็บต้นทางที่เชื่อมต่อ (รองรับทั้งชีตมาตรฐานและชีตแบบกำหนดเอง เช่น S01)
+    // 1. ค้นหาแท็บเป้าหมาย (รองรับชื่อ Sheet1 / sheet 1 / Sheet 1 และ GID หรือแท็บแรกอัตโนมัติ)
     var targetSheet = null;
     if (payload.targetGid) {
       var sheets = ss.getSheets();
@@ -650,33 +702,43 @@ function doPost(e) {
       }
     }
     if (!targetSheet && payload.targetTabName) {
-      targetSheet = ss.getSheetByName(payload.targetTabName);
+      targetSheet = findSheetByNameFlexible_(ss, payload.targetTabName);
     }
     if (!targetSheet && ss.getSheets().length > 0) {
       targetSheet = ss.getSheets()[0];
     }
 
-    // 2. หากแท็บที่เชื่อมต่อไม่ใช่แท็บระบบมาตรฐาน ให้ช่วยอัปเดตแถวที่แก้ไขลงในแท็บนั้นทันที
     var recordsTabName = 'แผนงานและเบิกจ่าย';
-    if (targetSheet && targetSheet.getName() !== recordsTabName && payload.editedRecord) {
-      updateCustomSheetRow_(targetSheet, payload.editedRecord);
-      updatedTab = targetSheet.getName();
-    }
-
-    // 3. อัปเดตแท็บมาตรฐาน (แผนงานและเบิกจ่าย / กรอบงบประมาณ / หน่วยงาน)
     var tabs = payload.tabs || {};
+    var isTargetEmpty = targetSheet && targetSheet.getLastRow() === 0;
     var isTargetStandard = targetSheet && (targetSheet.getName() === recordsTabName || isAppRecordHeader_(targetSheet));
-    if (isTargetStandard && tabs[recordsTabName]) {
+
+    // 2. อัปเดตแท็บที่เชื่อมต่อโดยตรง (เช่น Sheet1 / sheet 1 รูปแบบ S01 หรือชีตมาตรฐาน)
+    if (targetSheet && (isTargetEmpty || isTargetStandard) && tabs[recordsTabName]) {
       writeTabRows_(targetSheet, tabs[recordsTabName]);
       updatedTab = targetSheet.getName();
+    } else if (targetSheet && !isTargetStandard) {
+      if (payload.editedRecord) {
+        updateCustomSheetRow_(targetSheet, payload.editedRecord);
+        updatedTab = targetSheet.getName();
+      } else if (payload.recordsSummary && payload.recordsSummary.length) {
+        for (var j = 0; j < payload.recordsSummary.length; j++) {
+          updateCustomSheetRow_(targetSheet, payload.recordsSummary[j]);
+        }
+        updatedTab = targetSheet.getName();
+      }
     }
 
+    // 3. อัปเดตแท็บมาตรฐานที่มีอยู่แล้วในไฟล์ (ไม่สร้างแท็บเสริมทับหากใช้ Sheet1 อย่างเดียว)
     Object.keys(tabs).forEach(function(tabName) {
       var rows = tabs[tabName];
       if (!rows || !rows.length) return;
-      var sheet = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
-      writeTabRows_(sheet, rows);
-      if (!updatedTab) updatedTab = tabName;
+      var existing = ss.getSheetByName(tabName);
+      if (existing || isTargetStandard) {
+        var sheet = existing || ss.insertSheet(tabName);
+        writeTabRows_(sheet, rows);
+        if (!updatedTab) updatedTab = tabName;
+      }
     });
 
     SpreadsheetApp.flush();
@@ -688,6 +750,19 @@ function doPost(e) {
       .createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+function findSheetByNameFlexible_(ss, name) {
+  if (!name) return null;
+  var exact = ss.getSheetByName(name);
+  if (exact) return exact;
+  var normName = String(name).toLowerCase().replace(/\\s+/g, '');
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    var candidate = sheets[i].getName().toLowerCase().replace(/\\s+/g, '');
+    if (candidate === normName) return sheets[i];
+  }
+  return null;
 }
 
 function isAppRecordHeader_(sheet) {
@@ -702,6 +777,18 @@ function writeTabRows_(sheet, rows) {
   sheet.setFrozenRows(1);
 }
 
+function toShortUnitLabel_(fullName) {
+  var u = String(fullName || '').trim();
+  if (u.indexOf('ประสานแผน') !== -1) return 'ปสผ.';
+  if (u.indexOf('ส่งเสริมมาตรฐาน') !== -1 || u.indexOf('ทรัพยากรบุคคล') !== -1) return 'มฐ.';
+  if (u.indexOf('วิจัย') !== -1) return 'วิจัย';
+  if (u.indexOf('จัดการความรู้') !== -1) return 'KM';
+  if (u.indexOf('วิทยบริการ') !== -1) return 'ศวบ.';
+  if (u.indexOf('วิทยาลัย') !== -1) return 'วพช.';
+  if (u.indexOf('อำนวยการ') !== -1) return 'ฝอ.';
+  return u;
+}
+
 function updateCustomSheetRow_(sheet, rec) {
   var lastRow = sheet.getLastRow();
   var lastCol = sheet.getLastColumn();
@@ -712,7 +799,7 @@ function updateCustomSheetRow_(sheet, rec) {
   var headerRowIdx = -1;
   var cols = {};
   for (var r = 0; r < Math.min(8, values.length); r++) {
-    var rowStr = values[r].map(function(c) { return String(c || '').trim(); });
+    var rowStr = values[r].map(function(c) { return String(c || '').replace(/\\s+/g, ' ').trim(); });
     var joined = rowStr.join(' ');
     if ((joined.indexOf('แผนงาน') !== -1 || joined.indexOf('โครงการ') !== -1 || joined.indexOf('รายการ') !== -1) &&
         (joined.indexOf('งบ') !== -1 || joined.indexOf('สถานะ') !== -1 || joined.indexOf('กลุ่มงาน') !== -1)) {
@@ -721,11 +808,11 @@ function updateCustomSheetRow_(sheet, rec) {
         var h = rowStr[c];
         if (!h) continue;
         if (cols.itemNo === undefined && (h === 'ที่' || h.indexOf('ลำดับ') !== -1)) cols.itemNo = c;
-        else if (cols.title === undefined && (h.indexOf('แผนงานงบประมาณ') !== -1 || h.indexOf('ชื่อโครงการ') !== -1 || h.indexOf('รายการ') !== -1 || h.indexOf('กิจกรรม') !== -1)) cols.title = c;
-        else if (cols.planned === undefined && h.indexOf('%') === -1 && (h === 'งบประมาณ' || h.indexOf('งบจัดสรร') !== -1 || h.indexOf('งบตามแผน') !== -1 || h.indexOf('วงเงิน') !== -1)) cols.planned = c;
-        else if (cols.disbursed === undefined && h.indexOf('%') === -1 && (h.indexOf('เบิกจ่าย') !== -1 || h.indexOf('ผลเบิก') !== -1)) cols.disbursed = c;
+        else if (cols.title === undefined && h.indexOf('ขออนุมัติ') === -1 && (h.indexOf('แผนงานงบประมาณ') !== -1 || h.indexOf('ชื่อโครงการ') !== -1 || h.indexOf('โครงการ') !== -1 || h.indexOf('รายการ') !== -1 || h.indexOf('กิจกรรม') !== -1)) cols.title = c;
+        else if (cols.planned === undefined && h.indexOf('%') === -1 && h.indexOf('เบิกจ่าย') === -1 && h.indexOf('คงเหลือ') === -1 && (h.indexOf('งบประมาณ') !== -1 || h.indexOf('งบจัดสรร') !== -1 || h.indexOf('งบตามแผน') !== -1 || h.indexOf('วงเงิน') !== -1)) cols.planned = c;
+        else if (cols.disbursed === undefined && h.indexOf('%') === -1 && h.indexOf('คงเหลือ') === -1 && (h.indexOf('เบิกจ่าย') !== -1 || h.indexOf('ผลเบิก') !== -1)) cols.disbursed = c;
         else if (cols.remaining === undefined && h.indexOf('%') === -1 && h.indexOf('คงเหลือ') !== -1) cols.remaining = c;
-        else if (cols.unit === undefined && (h.indexOf('กลุ่มงาน') !== -1 || h.indexOf('หน่วยงาน') !== -1)) cols.unit = c;
+        else if (cols.unit === undefined && h.indexOf('รับคืน') === -1 && (h.indexOf('กลุ่มงาน') !== -1 || h.indexOf('หน่วยงาน') !== -1)) cols.unit = c;
         else if (cols.receivedDate === undefined && h.indexOf('วันที่รับเรื่อง') !== -1) cols.receivedDate = c;
         else if (cols.approval === undefined && (h.indexOf('สถานะปัจจุบัน') !== -1 || h.indexOf('สถานะขออนุมัติ') !== -1)) cols.approval = c;
         else if (cols.issue === undefined && (h.indexOf('ประเด็นสำคัญ') !== -1 || h.indexOf('ปัญหา') !== -1)) cols.issue = c;
@@ -768,7 +855,11 @@ function updateCustomSheetRow_(sheet, rec) {
   };
 
   setIfEditable(cols.title, rec.title);
-  setIfEditable(cols.unit, rec.unitName);
+  if (cols.unit !== undefined) {
+    var existingUnitText = String(values[matchedRow][cols.unit] || '').trim();
+    var useShortUnit = existingUnitText.length > 0 && existingUnitText.length <= 12;
+    setIfEditable(cols.unit, useShortUnit ? toShortUnitLabel_(rec.unitName) : rec.unitName);
+  }
   setIfEditable(cols.planned, rec.plannedAmount);
   setIfEditable(cols.disbursed, rec.disbursedAmount);
   setIfEditable(cols.remaining, rec.remainingAmount);

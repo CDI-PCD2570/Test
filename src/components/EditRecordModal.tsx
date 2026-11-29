@@ -400,11 +400,9 @@ export const EditRecordModal: React.FC<EditRecordModalProps> = ({
                 เชื่อมต่อ Google Sheet &ldquo;{connection.spreadsheetTitle}&rdquo; —
                 เมื่อยืนยันการแก้ไขจะอัปเดตไปยัง Google Sheet ทันที
               </span>
-              {connection.tabName && (
-                <span className="font-mono-num text-[11px] text-emerald-700 dark:text-emerald-300">
-                  แท็บ: {connection.tabName}
-                </span>
-              )}
+              <span className="font-mono-num text-[11px] text-emerald-700 dark:text-emerald-300">
+                แท็บ: {connection.tabName || 'Sheet1'}
+              </span>
             </div>
           ) : connection ? (
             <div className="flex flex-wrap items-center justify-between gap-2 text-amber-800 dark:text-amber-300">
