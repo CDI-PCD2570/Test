@@ -12,7 +12,6 @@ import {
   ChevronRight,
   ClipboardList,
   Clock,
-  Download,
   ExternalLink,
   Eye,
   FileText,
@@ -39,8 +38,6 @@ import {
   resolveTrackingDetails,
 } from '../types/budget';
 import {
-  ExecutiveUnitExportRow,
-  exportExecutiveSummaryToCSV,
   formatCompactTHB,
   formatCurrencyTHB,
   formatPercent,
@@ -67,13 +64,21 @@ interface ExecutiveReportProps {
   onOpenTrackingView?: () => void;
 }
 
-interface UnitSummaryRow extends ExecutiveUnitExportRow {
+interface UnitSummaryRow {
   unitId: string;
+  unitName: string;
+  projectCount: number;
+  completedCount: number;
   inProgressCount: number;
   plannedCount: number;
   cancelledCount: number;
   ceilingAmount: number;
   plannedAmount: number;
+  allocatedTotal: number;
+  disbursedTotal: number;
+  remainingTotal: number;
+  disbursementPct: number;
+  statusLabel: string;
   statusTone: 'emerald' | 'blue' | 'amber' | 'rose' | 'slate';
 }
 
@@ -546,14 +551,6 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
               แสดงเปรียบเทียบทุกหน่วยงาน
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => exportExecutiveSummaryToCSV(unitRows, fiscalYear, periodLabel)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-          >
-            <Download className="h-3.5 w-3.5" />
-            ส่งออกสรุปผู้บริหาร (CSV)
-          </button>
           <button
             type="button"
             onClick={() => window.print()}

@@ -393,7 +393,7 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     </div>
 
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                      {IMPORT_FIELD_LABELS.slice(0, 12).map((field) => (
+                      {IMPORT_FIELD_LABELS.map((field) => (
                         <div key={field.key}>
                           <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
                             {field.label}
@@ -445,6 +445,10 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                       <strong className="font-mono-num">
                         ฿{formatCurrencyTHB(previewStats.totalPlanned, true)}
                       </strong>{' '}
+                      · เบิกจ่าย{' '}
+                      <strong className="font-mono-num text-rose-600 dark:text-rose-300">
+                        ฿{formatCurrencyTHB(previewStats.totalDisbursed, true)}
+                      </strong>{' '}
                       · แล้วเสร็จ {previewStats.completedCount} รายการ
                     </span>
                   </div>
@@ -482,15 +486,17 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                     <table className="w-full border-collapse text-left text-xs">
                       <thead>
                         <tr className="border-b border-slate-200 bg-slate-50 font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
-                          <th className="px-3 py-2">ที่</th>
-                          <th className="px-3 py-2">กลุ่มงาน</th>
+                          <th className="px-3 py-2 whitespace-nowrap">ที่</th>
+                          <th className="px-3 py-2 whitespace-nowrap">กลุ่มงาน</th>
                           <th className="px-3 py-2">โครงการ / กิจกรรม</th>
-                          <th className="px-3 py-2">ไตรมาส</th>
-                          <th className="px-3 py-2 text-right">งบประมาณ (฿)</th>
+                          <th className="px-3 py-2 whitespace-nowrap">สถานะ / ขั้นตอนติดตาม</th>
+                          <th className="px-3 py-2 whitespace-nowrap">วันที่ / ไตรมาส</th>
+                          <th className="px-3 py-2 text-right whitespace-nowrap">งบแผน (฿)</th>
+                          <th className="px-3 py-2 text-right whitespace-nowrap">เบิกจ่าย (฿)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {parsedPreview.records.slice(0, 5).map((r) => (
+                        {parsedPreview.records.slice(0, 10).map((r) => (
                           <tr key={r.id}>
                             <td className="px-3 py-2 font-mono-num text-slate-700 dark:text-slate-300">
                               {r.itemNo || '-'}
@@ -501,19 +507,30 @@ export const ImportModal: React.FC<ImportModalProps> = ({
                             <td className="px-3 py-2 font-medium text-slate-900 dark:text-white">
                               {r.title}
                             </td>
-                            <td className="px-3 py-2 font-mono-num text-slate-600 dark:text-slate-300">
-                              {r.targetQuarter ? `Q${r.targetQuarter}` : '-'}
+                            <td className="px-3 py-2 text-slate-700 dark:text-slate-300">
+                              <div>{r.trackingStage || r.status}</div>
+                              {r.approvalStatus && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {r.approvalStatus}
+                                </div>
+                              )}
                             </td>
-                            <td className="px-3 py-2 text-right font-mono-num font-semibold text-blue-700 dark:text-blue-300">
+                            <td className="px-3 py-2 font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {r.receivedDate || (r.targetQuarter ? `Q${r.targetQuarter}` : r.actionDate)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono-num font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap">
                               {formatCurrencyTHB(r.plannedAmount, true)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono-num font-medium text-rose-600 dark:text-rose-300 whitespace-nowrap">
+                              {formatCurrencyTHB(r.disbursedAmount, true)}
                             </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
-                    {parsedPreview.records.length > 5 && (
+                    {parsedPreview.records.length > 10 && (
                       <div className="border-t border-slate-100 bg-slate-50/70 px-3 py-1.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
-                        ...และอีก {parsedPreview.records.length - 5} รายการ
+                        ...และอีก {parsedPreview.records.length - 10} รายการ
                       </div>
                     )}
                   </div>

@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Download,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -23,7 +22,6 @@ import {
 } from 'lucide-react';
 import {
   BUDGET_SECTIONS,
-  BudgetCeiling,
   BudgetRecord,
   DepartmentUnit,
   PROJECT_RISK_LEVELS,
@@ -34,10 +32,8 @@ import {
   resolveTrackingDetails,
 } from '../types/budget';
 import {
-  exportRecordsToCSV,
   formatCompactTHB,
   formatCurrencyTHB,
-  formatPercent,
   formatThaiDate,
 } from '../utils/formatters';
 
@@ -45,7 +41,6 @@ export type TrackingGroupBy = 'stage' | 'approval' | 'unit' | 'section' | 'risk'
 
 interface ProjectTrackingBoardProps {
   records: BudgetRecord[];
-  yearCeilings: BudgetCeiling[];
   units: DepartmentUnit[];
   fiscalYear: string;
   onUpdateProjectTracking: (
@@ -59,7 +54,6 @@ interface ProjectTrackingBoardProps {
   ) => void;
   onToggleCompleted: (record: BudgetRecord) => void;
   onDelete: (record: BudgetRecord) => void;
-  onClearAll: () => void;
   onOpenImportModal: () => void;
   onOpenSheetsModal: () => void;
   onLoadStarterTemplate: () => void;
@@ -156,13 +150,11 @@ function compareItemNumbers(aNo: string, bNo: string): number {
 
 export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
   records,
-  yearCeilings,
   units,
   fiscalYear,
   onUpdateProjectTracking,
   onToggleCompleted,
   onDelete,
-  onClearAll,
   onOpenImportModal,
   onOpenSheetsModal,
   onLoadStarterTemplate,
@@ -256,8 +248,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           stageMeta.stage,
           stageMeta.stage,
           stageMeta.tone,
-          items,
-          `ความคืบหน้ามาตรฐาน ${stageMeta.defaultPct}%`
+          items
         );
       }).filter((g) => g.items.length > 0);
     }
@@ -386,33 +377,6 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                 ? ` · ${records.find((r) => r.dataAsOf)?.dataAsOf}`
                 : ''}
             </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                exportRecordsToCSV(
-                  visibleGroups.flatMap((g) => g.items.map((i) => i.record)),
-                  yearCeilings,
-                  `สถานะติดตามโครงการ_พศ_${fiscalYear}`
-                )
-              }
-              disabled={totalVisibleCount === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-            >
-              <Download className="h-3.5 w-3.5" />
-              ส่งออก CSV
-            </button>
-            <button
-              type="button"
-              onClick={onClearAll}
-              disabled={records.length === 0}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-100 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-400"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              ล้างข้อมูลปีนี้
-            </button>
           </div>
         </div>
 
@@ -676,9 +640,6 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                           style={{ width: `${Math.min(100, Math.round(group.avgProgress))}%` }}
                         />
                       </div>
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {formatPercent(group.avgProgress)}
-                      </span>
                     </div>
                   </div>
                 </button>

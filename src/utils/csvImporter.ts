@@ -64,10 +64,92 @@ export function parseCsvMatrix(rawText: string): string[][] {
   return rows;
 }
 
+const THAI_DIGIT_MAP: Record<string, string> = {
+  '๐': '0',
+  '๑': '1',
+  '๒': '2',
+  '๓': '3',
+  '๔': '4',
+  '๕': '5',
+  '๖': '6',
+  '๗': '7',
+  '๘': '8',
+  '๙': '9',
+};
+
+export function toArabicDigits(raw: string): string {
+  return (raw || '').replace(/[๐-๙]/g, (ch) => THAI_DIGIT_MAP[ch] ?? ch);
+}
+
+const THAI_MONTH_INDEX_MAP: Array<[string, string]> = [
+  ['มกราคม', '01'],
+  ['ม.ค.', '01'],
+  ['มค', '01'],
+  ['กุมภาพันธ์', '02'],
+  ['ก.พ.', '02'],
+  ['กพ', '02'],
+  ['มีนาคม', '03'],
+  ['มี.ค.', '03'],
+  ['มีค', '03'],
+  ['เมษายน', '04'],
+  ['เม.ย.', '04'],
+  ['เมย', '04'],
+  ['พฤษภาคม', '05'],
+  ['พ.ค.', '05'],
+  ['พค', '05'],
+  ['มิถุนายน', '06'],
+  ['มิ.ย.', '06'],
+  ['มิย', '06'],
+  ['กรกฎาคม', '07'],
+  ['ก.ค.', '07'],
+  ['กค', '07'],
+  ['สิงหาคม', '08'],
+  ['ส.ค.', '08'],
+  ['สค', '08'],
+  ['กันยายน', '09'],
+  ['ก.ย.', '09'],
+  ['กย', '09'],
+  ['ตุลาคม', '10'],
+  ['ต.ค.', '10'],
+  ['ตค', '10'],
+  ['พฤศจิกายน', '11'],
+  ['พ.ย.', '11'],
+  ['พย', '11'],
+  ['ธันวาคม', '12'],
+  ['ธ.ค.', '12'],
+  ['ธค', '12'],
+];
+
 function parseAmount(raw: string): number {
-  const cleaned = (raw || '').replace(/[,฿\s]/g, '');
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  let text = toArabicDigits(String(raw ?? '')).trim();
+  if (!text) return 0;
+  if (/^[-–—]+$/.test(text) || /^(n\/a|none|null|ไม่มี)$/i.test(text)) {
+    return 0;
+  }
+
+  let isNegative = false;
+  if (text.startsWith('(') && text.endsWith(')')) {
+    isNegative = true;
+    text = text.slice(1, -1).trim();
+  }
+
+  let multiplier = 1;
+  if (/(?:ล้านบาท|ล้าน|ลบ\.?)/.test(text)) {
+    multiplier = 1_000_000;
+  } else if (/(?:พันบาท|พัน)/.test(text)) {
+    multiplier = 1_000;
+  }
+
+  const cleaned = text
+    .replace(/(?:ล้านบาท|ล้าน|ลบ\.?|พันบาท|พัน|บาท|thb|baht)/gi, '')
+    .replace(/[,฿$\s]/g, '');
+
+  const match = cleaned.match(/[-+]?\d+(?:\.\d+)?/);
+  if (!match) return 0;
+  const n = parseFloat(match[0]);
+  if (!Number.isFinite(n)) return 0;
+  const value = n * multiplier;
+  return isNegative ? -Math.abs(value) : value;
 }
 
 function inferCategory(budgetSection: string, title: string): ExpenseCategory {
@@ -95,10 +177,19 @@ function inferCategory(budgetSection: string, title: string): ExpenseCategory {
   return 'ค่าตอบแทน / ค่าเบี้ยประชุม / ค่าใช้สอย';
 }
 
+export function normalizeQuarterLabel(raw: string): string {
+  const cleaned = toArabicDigits(raw || '').trim();
+  if (!cleaned) return '';
+  const rangeMatch = cleaned.match(/([1-4])\s*[-–/]\s*([1-4])/);
+  if (rangeMatch) return `${rangeMatch[1]}-${rangeMatch[2]}`;
+  const singleMatch = cleaned.match(/([1-4])/);
+  return singleMatch ? singleMatch[1] : cleaned;
+}
+
 function quarterToIsoDate(targetQuarter: string, fiscalYear: FiscalYear): string {
-  const beYear = parseInt(fiscalYear, 10) || 2570;
+  const beYear = parseInt(toArabicDigits(fiscalYear), 10) || 2570;
   const ceYear = beYear - 543;
-  const q = (targetQuarter || '').trim();
+  const q = normalizeQuarterLabel(targetQuarter);
   if (q.startsWith('1')) return `${ceYear - 1}-11-15`;
   if (q.startsWith('2')) return `${ceYear}-01-20`;
   if (q.startsWith('3')) return `${ceYear}-04-15`;
@@ -107,7 +198,7 @@ function quarterToIsoDate(targetQuarter: string, fiscalYear: FiscalYear): string
 }
 
 function normalizeSentDate(raw: string): string {
-  const v = (raw || '').trim();
+  const v = toArabicDigits(raw || '').trim();
   if (!v) return '';
   // Handle typo like 24/10/1968 -> 24/10/2568 if year 19xx appears in Thai BE data
   const m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
@@ -121,12 +212,15 @@ function normalizeSentDate(raw: string): string {
 }
 
 /**
- * Parses Thai short date like "19.10.69" or "8/10/2569" into ISO YYYY-MM-DD.
+ * Parses Thai short date like "19.10.69", "8/10/2569", or "19 ต.ค. 2569" into ISO YYYY-MM-DD.
  */
 export function parseThaiShortDateToIso(raw: string, fallbackIso: string): string {
-  const v = (raw || '').trim();
+  const v = toArabicDigits(raw || '').trim();
   if (!v) return fallbackIso;
   if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+
+  const isoPrefix = v.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+  if (isoPrefix) return `${isoPrefix[1]}-${isoPrefix[2]}-${isoPrefix[3]}`;
 
   const m = v.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
   if (m) {
@@ -140,6 +234,20 @@ export function parseThaiShortDateToIso(raw: string, fallbackIso: string): strin
     }
     return `${year}-${month}-${day}`;
   }
+
+  for (const [monthName, monthNum] of THAI_MONTH_INDEX_MAP) {
+    if (v.includes(monthName)) {
+      const dm = v.match(/(\d{1,2})\s*[^\d]+\s*(\d{2,4})/);
+      if (dm) {
+        const day = dm[1].padStart(2, '0');
+        let year = parseInt(dm[2], 10);
+        if (year < 100) year = 2500 + year - 543;
+        else if (year > 2400) year -= 543;
+        return `${year}-${monthNum}-${day}`;
+      }
+    }
+  }
+
   return fallbackIso;
 }
 
@@ -244,7 +352,7 @@ export function parseOperationalPlanMatrix(
     const cols = matrix[i];
     if (!cols || cols.every((c) => !c || !c.trim())) continue;
 
-    const itemNo = getCell(cols, colIdx.itemNo);
+    const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
     const unitRaw = getCell(cols, colIdx.unitRaw);
     const projectText = getCell(cols, colIdx.projectText);
     const budget = parseAmount(getCell(cols, colIdx.budget));
@@ -252,7 +360,7 @@ export function parseOperationalPlanMatrix(
     const completedRaw = getCell(cols, colIdx.completedRaw).toUpperCase();
     const approvalStatus = getCell(cols, colIdx.approvalStatus);
     const sentFromPlanDate = normalizeSentDate(getCell(cols, colIdx.sentFromPlanDate));
-    const targetQuarter = getCell(cols, colIdx.targetQuarter);
+    const targetQuarter = normalizeQuarterLabel(getCell(cols, colIdx.targetQuarter));
     const scheduleText = getCell(cols, colIdx.scheduleText);
     const targetGroup = getCell(cols, colIdx.targetGroup);
     const outcomeSummary = getCell(cols, colIdx.outcomeSummary);
@@ -503,14 +611,14 @@ export function parseProjectApprovalStatusMatrix(
     }
 
     const rawTitle = getCell(cols, colIdx.title).replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
-    const itemNo = getCell(cols, colIdx.itemNo);
+    const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
     const budget = parseAmount(getCell(cols, colIdx.budget));
     const unitRaw = getCell(cols, colIdx.unitRaw);
 
     if (!rawTitle && budget === 0) continue;
     if (!rawTitle && !itemNo) continue;
 
-    const receivedDate = getCell(cols, colIdx.receivedDate);
+    const receivedDate = toArabicDigits(getCell(cols, colIdx.receivedDate));
     const currentState = getCell(cols, colIdx.currentState);
     const keyIssue = getCell(cols, colIdx.keyIssue)
       .replace(/\s*\n+\s*/g, ' · ')

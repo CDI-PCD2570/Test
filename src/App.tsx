@@ -1,22 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
-  Calendar,
   CheckCircle2,
-  ClipboardList,
   Coins,
-  Download,
   FileSpreadsheet,
   Filter,
+  Menu,
   Moon,
   Radio,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Sun,
   TrendingUp,
   Unlink,
-  Upload,
   UploadCloud,
   Wallet,
   X,
@@ -25,6 +22,7 @@ import { BudgetCharts } from './components/BudgetCharts';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExecutiveReport } from './components/ExecutiveReport';
 import { ImportModal } from './components/ImportModal';
+import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import { SheetsModal } from './components/SheetsModal';
 import {
@@ -48,7 +46,6 @@ import {
   SheetConnectionInfo,
 } from './types/budget';
 import {
-  exportRecordsToCSV,
   formatCurrencyTHB,
   formatPercent,
   formatThaiDateTime,
@@ -74,13 +71,34 @@ interface PersistedAppState {
   updatedAt: string;
 }
 
+function normalizeLegacyUnitNames(state: PersistedAppState): PersistedAppState {
+  const renameIfLegacy = (name: string, unitId?: string) =>
+    unitId === 'unit-07' || name === 'ฝ่ายบริหารทั่วไป' ? 'ฝ่ายอำนวยการ' : name;
+
+  return {
+    ...state,
+    units: state.units.map((u) => ({
+      ...u,
+      name: renameIfLegacy(u.name, u.id),
+    })),
+    ceilings: state.ceilings.map((c) => ({
+      ...c,
+      unitName: renameIfLegacy(c.unitName, c.unitId),
+    })),
+    records: state.records.map((r) => ({
+      ...r,
+      unitName: renameIfLegacy(r.unitName, r.unitId),
+    })),
+  };
+}
+
 function loadPersistedState(): PersistedAppState | null {
   try {
     const raw = localStorage.getItem(STORAGE_STATE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedAppState>;
     if (!parsed || typeof parsed !== 'object') return null;
-    return {
+    return normalizeLegacyUnitNames({
       selectedYear:
         parsed.selectedYear && ['2568', '2569', '2570', '2571'].includes(parsed.selectedYear)
           ? parsed.selectedYear
@@ -90,7 +108,7 @@ function loadPersistedState(): PersistedAppState | null {
       records: Array.isArray(parsed.records) ? parsed.records : [],
       hasUnsyncedChanges: Boolean(parsed.hasUnsyncedChanges),
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-    };
+    });
   } catch {
     return null;
   }
@@ -157,6 +175,7 @@ export default function App() {
   // Login-Free Google Sheet ID & Real-Time Sync State
   const [logoLoadError, setLogoLoadError] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [remoteUpdatePending, setRemoteUpdatePending] = useState(false);
@@ -289,6 +308,7 @@ export default function App() {
           if (evt.data?.type === 'sheet_disconnected') {
             setConnection(null);
             setRemoteUpdatePending(false);
+            setSidebarOpen(false);
             setSheetsModalOpen(false);
             setIsSyncing(false);
             setActiveView('dashboard');
@@ -716,6 +736,7 @@ export default function App() {
         setIsSyncing(false);
         setRemoteUpdatePending(false);
         setHasUnsyncedChanges(false);
+        setSidebarOpen(false);
         setSheetsModalOpen(false);
         setImportModalOpen(false);
         setSelectedPeriod('ALL');
@@ -872,24 +893,89 @@ export default function App() {
     });
   };
 
-  const handleClearAllRecords = () => {
+  const executeFullReset = useCallback(
+    (noticeMessage: string) => {
+      try {
+        localStorage.removeItem(STORAGE_SHEET_META_KEY);
+        localStorage.removeItem('thai_budget_2570_state_v1');
+        localStorage.removeItem('thai_budget_2570_state_v2');
+      } catch {
+        // ignore storage errors
+      }
+
+      const resetPayload: PersistedAppState = {
+        selectedYear: '2570',
+        units: DEFAULT_UNITS,
+        ceilings: [],
+        records: [],
+        hasUnsyncedChanges: false,
+        updatedAt: new Date().toISOString(),
+      };
+
+      try {
+        localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(resetPayload));
+      } catch {
+        // ignore storage quota errors
+      }
+
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+          ch.postMessage({
+            sender: tabIdRef.current,
+            type: 'sheet_disconnected',
+            state: resetPayload,
+          });
+          ch.close();
+        } catch {
+          // ignore BroadcastChannel errors
+        }
+      }
+
+      connectionRef.current = null;
+      hasUnsyncedRef.current = false;
+      isApplyingExternalSyncRef.current = false;
+      setConnection(null);
+      setUnits(DEFAULT_UNITS);
+      setCeilings([]);
+      setRecords([]);
+      setSelectedYear('2570');
+      setActiveView('dashboard');
+      setIsSyncing(false);
+      setRemoteUpdatePending(false);
+      setHasUnsyncedChanges(false);
+      setSidebarOpen(false);
+      setSheetsModalOpen(false);
+      setImportModalOpen(false);
+      setSelectedPeriod('ALL');
+      setSelectedUnitId('ALL');
+      setSystemRefreshKey((k) => k + 1);
+      setConfirmBusy(false);
+      setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+      showNotice('success', noticeMessage);
+    },
+    [showNotice]
+  );
+
+  const handleResetAllData = () => {
     setConfirmDialog({
       isOpen: true,
-      title: `ล้างข้อมูลทั้งหมดในปี พ.ศ. ${selectedYear}?`,
-      description: `รายการแผนงานและรายการเบิกจ่ายทั้งหมดในปีงบประมาณ พ.ศ. ${selectedYear} จะถูกล้างออกจากหน้าจอ`,
+      title: 'ยืนยันรีเซ็ตข้อมูลทั้งหมด?',
+      description:
+        'ข้อมูลโครงการ งบประมาณ การเชื่อมต่อ Google Sheet และค่าตัวกรองทั้งหมดจะถูกล้างเพื่อเริ่มต้นใหม่',
       details: [
-        `จำนวนที่จะลบ: ${filteredRecords.length} รายการ`,
-        connection?.appsScriptUrl
-          ? 'อย่าลืมกด "ส่งขึ้น Sheet" หากต้องการอัปเดตบน Google Sheet ด้วย'
-          : '',
-      ].filter(Boolean),
-      confirmLabel: 'ล้างข้อมูลทั้งหมด',
+        `รายการปัจจุบันในระบบ: ${records.length} รายการ`,
+        connection
+          ? `ยกเลิกการเชื่อมต่อ Google Sheet "${connection.spreadsheetTitle}"`
+          : 'ล้างแคชข้อมูลทั้งหมดในเครื่อง',
+        'รีเซ็ตมุมมองกลับเป็นค่าเริ่มต้น (ปีงบประมาณ พ.ศ. 2570)',
+      ],
+      confirmLabel: 'ยืนยันรีเซ็ตทั้งหมด',
+      cancelLabel: 'ยกเลิก',
       tone: 'danger',
       onConfirm: () => {
-        setRecords((prev) => prev.filter((r) => r.fiscalYear !== selectedYear));
-        setHasUnsyncedChanges(true);
-        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-        showNotice('info', `ล้างข้อมูลรายการปี พ.ศ. ${selectedYear} เรียบร้อย`);
+        setConfirmBusy(true);
+        executeFullReset('รีเซ็ตข้อมูลทั้งหมดและคืนค่าเริ่มต้นเรียบร้อยแล้ว');
       },
     });
   };
@@ -1015,12 +1101,48 @@ export default function App() {
   const selectedFiscalInfo = FISCAL_YEARS.find((f) => f.value === selectedYear);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
-      {/* Compact Brand Header */}
-      <header className="border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1 sm:h-11 sm:w-11 dark:border-slate-700 dark:bg-slate-800">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 transition-colors dark:bg-slate-950 dark:text-slate-100">
+      {/* Off-canvas Left Navigation Sidebar */}
+      <OffCanvasSidebar
+        isOpen={sidebarOpen}
+        activeView={activeView}
+        selectedYear={selectedYear}
+        filteredCount={filteredRecords.length}
+        connection={connection}
+        hasUnsyncedChanges={hasUnsyncedChanges}
+        isSyncing={isSyncing}
+        isDark={isDark}
+        logoUrl={CDD_EMBLEM_URL}
+        logoLoadError={logoLoadError}
+        onLogoError={() => setLogoLoadError(true)}
+        onClose={() => setSidebarOpen(false)}
+        onSelectView={(view) => setActiveView(view)}
+        onSelectYear={(year) => setSelectedYear(year)}
+        onOpenImportModal={() => setImportModalOpen(true)}
+        onOpenSheetsModal={() => setSheetsModalOpen(true)}
+        onPullFromSheets={handlePullFromSheets}
+        onPushToSheets={handlePushToSheets}
+        onDisconnectSheet={handleDisconnectSheet}
+        onToggleTheme={() => setIsDark((d) => !d)}
+      />
+
+      {/* Sticky Compact Top Header with Left Off-Canvas Trigger */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="เปิดเมนูด้านข้าง"
+              aria-expanded={sidebarOpen}
+              aria-controls="off-canvas-sidebar"
+              className="no-print inline-flex h-[40px] shrink-0 items-center gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+              <Menu className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <span>เมนู</span>
+            </button>
+
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1 sm:h-10 sm:w-10 dark:border-slate-700 dark:bg-slate-800">
               {logoLoadError ? (
                 <TrendingUp className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               ) : (
@@ -1033,12 +1155,17 @@ export default function App() {
                 />
               )}
             </div>
+
             <div className="min-w-0">
               <h1 className="truncate font-display text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-white">
                 ระบบติดตามแผนการปฏิบัติงานและงบประมาณ พ.ศ. {selectedYear}
               </h1>
               <p className="hidden truncate text-[11px] text-slate-600 sm:block dark:text-slate-300">
-                สถาบันการพัฒนาชุมชน · ช่วงงบประมาณ {selectedFiscalInfo?.period}
+                สถาบันการพัฒนาชุมชน ·{' '}
+                {activeView === 'dashboard'
+                  ? 'รายงานผู้บริหาร (Dashboard)'
+                  : `สถานะการติดตามโครงการ (${filteredRecords.length})`}
+                {selectedFiscalInfo ? ` · ${selectedFiscalInfo.period}` : ''}
                 {filteredRecords.find((r) => r.dataAsOf)?.dataAsOf
                   ? ` · ${filteredRecords.find((r) => r.dataAsOf)?.dataAsOf}`
                   : ''}
@@ -1046,144 +1173,59 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setIsDark((d) => !d)}
-            className="no-print inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            aria-label={isDark ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
-            title={isDark ? 'โหมดสว่าง' : 'โหมดมืด'}
-          >
-            {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
-            <span className="hidden sm:inline">{isDark ? 'โหมดสว่าง' : 'โหมดมืด'}</span>
-          </button>
-        </div>
-
-        {/* Dedicated Main Navbar with the 5 Key Controls */}
-        <nav
-          aria-label="เมนูหลัก"
-          className="no-print border-t border-slate-100 bg-slate-50/80 dark:border-slate-800 dark:bg-slate-950/60"
-        >
-          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
-            {/* Left Primary Navigation Tabs */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setActiveView('dashboard')}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'dashboard'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                <ClipboardList className="h-3.5 w-3.5 shrink-0" />
-                รายงานผู้บริหาร (Dashboard)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveView('tracking')}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  activeView === 'tracking'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                <Activity className="h-3.5 w-3.5 shrink-0" />
-                <span>สถานะการติดตามโครงการ</span>
-                <span
-                  className={`font-mono-num text-[11px] ${
-                    activeView === 'tracking'
-                      ? 'text-blue-100'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  ({filteredRecords.length})
-                </span>
-              </button>
-            </div>
-
-            {/* Right Utility & Data Connection Controls */}
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setImportModalOpen(true)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50/80 px-3 py-1.5 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-100 whitespace-nowrap shrink-0 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-300"
-              >
-                <Upload className="h-3.5 w-3.5 shrink-0" />
-                นำเข้าไฟล์ (ทุกประเภท)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSheetsModalOpen(true)}
-                className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  connection
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
-                }`}
-                title={
-                  connection
-                    ? `Sheet ID: ${connection.spreadsheetId} · อัปเดตล่าสุด: ${formatThaiDateTime(connection.lastSyncedAt)}`
-                    : 'เชื่อม Google Sheet ID เฉพาะแบบ Real-Time โดยไม่ต้อง Login'
-                }
-              >
-                {connection ? (
-                  <Radio
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      connection.autoSyncEnabled
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-slate-500'
-                    }`}
-                  />
-                ) : (
-                  <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                )}
-                <span className="max-w-[200px] truncate">
-                  {connection
-                    ? `${connection.spreadsheetTitle}${
-                        connection.autoSyncEnabled ? ` (${connection.pollIntervalSec}วิ)` : ''
-                      }`
-                    : 'เชื่อม Google Sheet ID (Real-time)'}
-                </span>
-                {hasUnsyncedChanges && connection && (
-                  <span className="text-amber-700 dark:text-amber-300">*</span>
-                )}
-              </button>
-
-              {connection && (
-                <button
-                  type="button"
-                  onClick={handleDisconnectSheet}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50/90 px-3 py-1.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap shrink-0 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/80"
-                  title="ยกเลิกการเชื่อมต่อ Google Sheet ทันที"
-                >
-                  <Unlink className="h-3.5 w-3.5 shrink-0" />
-                  ยกเลิกเชื่อม Sheet
-                </button>
+          <div className="no-print flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSheetsModalOpen(true)}
+              className={`hidden md:inline-flex h-[38px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                connection
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+              title={
+                connection
+                  ? `Sheet ID: ${connection.spreadsheetId} · อัปเดตล่าสุด: ${formatThaiDateTime(connection.lastSyncedAt)}`
+                  : 'เชื่อม Google Sheet ID (Real-time)'
+              }
+            >
+              {connection ? (
+                <Radio className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
               )}
+              <span className="max-w-[170px] truncate">
+                {connection ? connection.spreadsheetTitle : 'เชื่อม Google Sheet ID'}
+              </span>
+            </button>
 
-              <div className="relative flex items-center">
-                <Calendar className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-                <select
-                  value={selectedYear}
-                  onChange={(e) => setSelectedYear(e.target.value as FiscalYear)}
-                  aria-label="เลือกปีงบประมาณ"
-                  className="min-h-[38px] rounded-lg border border-blue-200 bg-blue-50/70 pl-8 pr-3 text-xs font-semibold text-blue-700 focus:border-blue-600 focus:outline-none dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
-                >
-                  {FISCAL_YEARS.map((fy) => (
-                    <option key={fy.value} value={fy.value}>
-                      ปีงบประมาณ {fy.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            {connection && (
+              <button
+                type="button"
+                onClick={handleDisconnectSheet}
+                className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50/90 px-2.5 text-xs font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/80"
+                title="ยกเลิกการเชื่อมต่อ Google Sheet ทันที"
+              >
+                <Unlink className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">ยกเลิกเชื่อม Sheet</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsDark((d) => !d)}
+              className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              aria-label={isDark ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
+              title={isDark ? 'โหมดสว่าง' : 'โหมดมืด'}
+            >
+              {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
+              <span className="hidden sm:inline">{isDark ? 'โหมดสว่าง' : 'โหมดมืด'}</span>
+            </button>
           </div>
-        </nav>
+        </div>
       </header>
 
       {/* Main Content Container */}
-      <main key={systemRefreshKey} className="mx-auto max-w-[1440px] space-y-5 px-4 py-5 sm:px-6">
+      <main key={systemRefreshKey} className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6">
         {/* Real-Time Sheet Status Strip when connected */}
         {connection && (
           <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
@@ -1315,18 +1357,13 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  exportRecordsToCSV(
-                    filteredRecords,
-                    yearCeilings,
-                    `แผนปฏิบัติงานและงบประมาณ_พศ_${selectedYear}`
-                  )
-                }
-                disabled={filteredRecords.length === 0 && yearCeilings.length === 0}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50/70 px-3 py-1.5 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
+                onClick={handleResetAllData}
+                disabled={records.length === 0 && ceilings.length === 0 && !connection}
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
+                title="ล้างข้อมูลโครงการและการเชื่อมต่อทั้งหมดเพื่อเริ่มต้นใหม่"
               >
-                <Download className="h-3.5 w-3.5" />
-                ส่งออก CSV
+                <RotateCcw className="h-3.5 w-3.5" />
+                รีเซ็ตข้อมูลทั้งหมด
               </button>
             </div>
           </div>
@@ -1426,19 +1463,24 @@ export default function App() {
           /* Categorized & Searchable Project Tracking Status Workspace */
           <ProjectTrackingBoard
             records={filteredRecords}
-            yearCeilings={yearCeilings}
             units={units}
             fiscalYear={selectedYear}
             onUpdateProjectTracking={handleUpdateProjectTracking}
             onToggleCompleted={handleToggleRecordCompleted}
             onDelete={handleDeleteRecord}
-            onClearAll={handleClearAllRecords}
             onOpenImportModal={() => setImportModalOpen(true)}
             onOpenSheetsModal={() => setSheetsModalOpen(true)}
             onLoadStarterTemplate={handleLoadStarterTemplate}
           />
         )}
       </main>
+
+      {/* Bottom Copyright Banner */}
+      <footer className="mt-8 border-t border-slate-200 bg-white/90 px-4 py-4 text-center text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-300">
+        <div className="mx-auto max-w-[1440px]">
+          © 2026 สถาบันการพัฒนาชุมชน กลุ่มงานประสานแผนและยุทธศาสตร์ - All Rights Reserved.
+        </div>
+      </footer>
 
       {/* Login-Free Google Sheet ID Management Modal */}
       <SheetsModal

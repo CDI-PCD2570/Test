@@ -8,6 +8,9 @@ import {
   DepartmentUnit,
   ExpenseCategory,
   FiscalYear,
+  mapLegacyStage,
+  PROJECT_RISK_LEVELS,
+  ProjectRiskLevel,
   RECORD_STATUS_OPTIONS,
   RecordStatus,
   resolveTrackingDetails,
@@ -15,12 +18,14 @@ import {
 } from '../types/budget';
 import {
   inferCategory,
+  normalizeQuarterLabel,
   normalizeSentDate,
   parseAmount,
   parseOperationalPlanMatrix,
   parseProjectApprovalStatusMatrix,
   parseThaiShortDateToIso,
   quarterToIsoDate,
+  toArabicDigits,
 } from './csvImporter';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -269,6 +274,15 @@ function parseSmartTextToMatrix(text: string): { matrix: string[][]; note: strin
   return { matrix: parseLooseTextLinesToMatrix(lines), note: 'Text Lines' };
 }
 
+function cleanThaiExtractedText(text: string): string {
+  return (text || '')
+    .replace(/\u200B/g, '')
+    .replace(/\s+([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g, '$1')
+    .replace(/\s*\n+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function extractHtmlTables(html: string): ExtractedSource[] {
   const parser = new DOMParser();
   const doc = parser.parseFromString(html, 'text/html');
@@ -276,23 +290,52 @@ function extractHtmlTables(html: string): ExtractedSource[] {
   const sources: ExtractedSource[] = [];
 
   tables.forEach((table, idx) => {
-    const matrix: string[][] = [];
+    const grid: string[][] = [];
+    const occupied: boolean[][] = [];
     const rows = Array.from(table.querySelectorAll('tr'));
-    for (const tr of rows) {
+
+    rows.forEach((tr, rIdx) => {
+      if (!grid[rIdx]) grid[rIdx] = [];
+      if (!occupied[rIdx]) occupied[rIdx] = [];
+
       const cells = Array.from(tr.querySelectorAll('th, td'));
-      const rowValues: string[] = [];
+      let cIdx = 0;
+
       for (const cell of cells) {
-        const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
-        const span = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
-        rowValues.push(text);
-        for (let s = 1; s < span; s++) {
-          rowValues.push('');
+        while (occupied[rIdx][cIdx]) cIdx++;
+        const text = cleanThaiExtractedText(cell.textContent || '');
+        const colspan = Math.max(1, parseInt(cell.getAttribute('colspan') || '1', 10) || 1);
+        const rowspan = Math.max(1, parseInt(cell.getAttribute('rowspan') || '1', 10) || 1);
+        const isNumericText = /^[-+]?[\d,.๐-๙]+(?:\s*(?:บาท|%|ลบ\.?))?$/.test(text);
+
+        for (let rs = 0; rs < rowspan; rs++) {
+          const targetRow = rIdx + rs;
+          if (!grid[targetRow]) grid[targetRow] = [];
+          if (!occupied[targetRow]) occupied[targetRow] = [];
+          for (let cs = 0; cs < colspan; cs++) {
+            const targetCol = cIdx + cs;
+            occupied[targetRow][targetCol] = true;
+            // Propagate merged header/category text downward/across without duplicating numeric amounts
+            if (rs === 0 && cs === 0) {
+              grid[targetRow][targetCol] = text;
+            } else if (!isNumericText && (rIdx <= 3 || rs > 0)) {
+              grid[targetRow][targetCol] = rs > 0 && cs === 0 ? text : grid[targetRow][targetCol] || '';
+            } else {
+              grid[targetRow][targetCol] = grid[targetRow][targetCol] || '';
+            }
+          }
         }
+        cIdx += colspan;
       }
-      if (rowValues.some((v) => v.length > 0)) {
-        matrix.push(rowValues);
-      }
-    }
+    });
+
+    const maxCols = grid.reduce((m, r) => Math.max(m, r.length), 0);
+    const matrix = grid
+      .map((r) => {
+        const padded = Array.from({ length: maxCols }, (_, i) => (r[i] ?? '').trim());
+        return padded;
+      })
+      .filter((row) => row.some((v) => v.length > 0));
 
     if (matrix.length >= 2) {
       sources.push({
@@ -328,25 +371,84 @@ function formatExcelCellValue(val: unknown): string {
     const be = val.getFullYear() + 543;
     return `${d}/${m}/${be}`;
   }
-  return String(val).trim();
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? String(val) : '';
+  }
+  if (typeof val === 'boolean') {
+    return val ? 'TRUE' : 'FALSE';
+  }
+  return toArabicDigits(String(val)).replace(/\r\n/g, '\n').trim();
 }
 
 function extractSpreadsheetSources(buffer: ArrayBuffer, ext: string): ExtractedSource[] {
-  const wb = XLSX.read(buffer, { type: 'array', cellDates: true, raw: false });
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
   const sources: ExtractedSource[] = [];
 
   for (const sheetName of wb.SheetNames) {
     const sheet = wb.Sheets[sheetName];
-    if (!sheet) continue;
-    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-      header: 1,
-      defval: '',
-      raw: false,
-    });
-    const matrix = rawMatrix
-      .map((row) => (Array.isArray(row) ? row.map(formatExcelCellValue) : []))
-      .filter((row) => row.some((cell) => cell.length > 0));
+    if (!sheet || !sheet['!ref']) continue;
 
+    const range = XLSX.utils.decode_range(sheet['!ref']);
+    const rowCount = range.e.r - range.s.r + 1;
+    const colCount = range.e.c - range.s.c + 1;
+    if (rowCount <= 0 || colCount <= 0) continue;
+
+    const grid: string[][] = Array.from({ length: rowCount }, () =>
+      Array.from({ length: colCount }, () => '')
+    );
+
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        const cell = sheet[addr] as XLSX.CellObject | undefined;
+        if (!cell) continue;
+
+        let formatted = '';
+        if (cell.v instanceof Date) {
+          formatted = formatExcelCellValue(cell.v);
+        } else if (cell.t === 'n' && typeof cell.v === 'number') {
+          // Preserve exact numeric value (unless formatted as a date string in Excel)
+          if (cell.w && /\d+[/-]\d+[/-]\d+/.test(cell.w)) {
+            formatted = toArabicDigits(cell.w).trim();
+          } else {
+            formatted = Number.isFinite(cell.v) ? String(cell.v) : '';
+          }
+        } else if (cell.w !== undefined && cell.w !== '') {
+          formatted = toArabicDigits(String(cell.w)).replace(/\r\n/g, '\n').trim();
+        } else if (cell.v !== undefined) {
+          formatted = formatExcelCellValue(cell.v);
+        }
+
+        grid[r - range.s.r][c - range.s.c] = formatted;
+      }
+    }
+
+    // Propagate merged header / text-label cells cleanly without duplicating numeric budgets
+    const merges = sheet['!merges'] || [];
+    for (const merge of merges) {
+      const topR = merge.s.r - range.s.r;
+      const topC = merge.s.c - range.s.c;
+      if (topR < 0 || topC < 0 || topR >= rowCount || topC >= colCount) continue;
+      const anchorVal = (grid[topR][topC] || '').trim();
+      if (!anchorVal) continue;
+      const isNumericAnchor = /^[-+]?[\d,.]+(?:\s*(?:บาท|%|ลบ\.?))?$/.test(anchorVal);
+
+      for (let r = merge.s.r; r <= merge.e.r; r++) {
+        for (let c = merge.s.c; c <= merge.e.c; c++) {
+          const rr = r - range.s.r;
+          const cc = c - range.s.c;
+          if (rr < 0 || cc < 0 || rr >= rowCount || cc >= colCount) continue;
+          if (rr === topR && cc === topC) continue;
+          if (grid[rr][cc]) continue;
+          // Fill header rows or vertical text group merges (e.g., merged unit/project columns)
+          if (!isNumericAnchor && (rr <= 10 || cc === topC)) {
+            grid[rr][cc] = anchorVal;
+          }
+        }
+      }
+    }
+
+    const matrix = grid.filter((row) => row.some((cell) => cell.length > 0));
     if (matrix.length >= 1) {
       sources.push({
         id: `sheet-${sheetName}`,
@@ -356,7 +458,7 @@ function extractSpreadsheetSources(buffer: ArrayBuffer, ext: string): ExtractedS
     }
   }
 
-  // Handle .xls files that are actually HTML exports
+  // Handle .xls/.xml files that are actually HTML exports
   if (sources.length === 0 && (ext === 'xls' || ext === 'xml')) {
     const { text } = decodeTextSmart(buffer);
     if (/<table|<html/i.test(text)) {
@@ -383,7 +485,14 @@ async function extractDocxSources(buffer: ArrayBuffer): Promise<ExtractedSource[
 async function extractPdfSources(buffer: ArrayBuffer): Promise<ExtractedSource[]> {
   const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
   const pdf = await loadingTask.promise;
-  const allRows: string[][] = [];
+
+  interface PdfSpanCell {
+    text: string;
+    x: number;
+    endX: number;
+  }
+
+  const rawLineSpans: PdfSpanCell[][] = [];
   const allPlainLines: string[] = [];
 
   for (let p = 1; p <= pdf.numPages; p++) {
@@ -414,7 +523,7 @@ async function extractPdfSources(buffer: ArrayBuffer): Promise<ExtractedSource[]
 
     const lineBuckets: PdfItem[][] = [];
     for (const item of items) {
-      const bucket = lineBuckets.find((b) => Math.abs(b[0].y - item.y) <= 4);
+      const bucket = lineBuckets.find((b) => Math.abs(b[0].y - item.y) <= 4.5);
       if (bucket) {
         bucket.push(item);
       } else {
@@ -424,42 +533,90 @@ async function extractPdfSources(buffer: ArrayBuffer): Promise<ExtractedSource[]
 
     for (const bucket of lineBuckets) {
       bucket.sort((a, b) => a.x - b.x);
-      const cells: string[] = [];
-      let currentCell = '';
+      const spans: PdfSpanCell[] = [];
+      let currentText = '';
+      let currentStartX = 0;
       let lastEnd = -1;
 
       for (const token of bucket) {
         if (lastEnd === -1) {
-          currentCell = token.str;
+          currentText = token.str;
+          currentStartX = token.x;
         } else {
           const gap = token.x - lastEnd;
-          if (gap > 14) {
-            cells.push(currentCell.trim());
-            currentCell = token.str;
-          } else if (gap > 2.5) {
-            currentCell += ` ${token.str}`;
+          if (gap > 12) {
+            const cleaned = cleanThaiExtractedText(currentText);
+            if (cleaned) {
+              spans.push({ text: cleaned, x: currentStartX, endX: lastEnd });
+            }
+            currentText = token.str;
+            currentStartX = token.x;
+          } else if (gap > 2.2) {
+            currentText += ` ${token.str}`;
           } else {
-            currentCell += token.str;
+            currentText += token.str;
           }
         }
         lastEnd = token.x + token.width;
       }
-      if (currentCell.trim()) {
-        cells.push(currentCell.trim());
+
+      const tailCleaned = cleanThaiExtractedText(currentText);
+      if (tailCleaned) {
+        spans.push({ text: tailCleaned, x: currentStartX, endX: lastEnd });
       }
 
-      if (cells.length > 0) {
-        allRows.push(cells);
-        allPlainLines.push(cells.join(' '));
+      if (spans.length > 0) {
+        rawLineSpans.push(spans);
+        allPlainLines.push(spans.map((s) => s.text).join(' '));
       }
     }
   }
 
-  const maxCols = allRows.reduce((m, r) => Math.max(m, r.length), 0);
-  if (maxCols >= 2 && allRows.length >= 2) {
-    // Normalize row lengths
-    const normalized = allRows.map((r) => {
-      const copy = [...r];
+  // Cluster column X anchors from multi-cell lines so sparse PDF rows align into the right column
+  const multiCellRows = rawLineSpans.filter((r) => r.length >= 3);
+  if (multiCellRows.length >= 2) {
+    const anchors: number[] = [];
+    const allX = multiCellRows.flatMap((r) => r.map((s) => s.x)).sort((a, b) => a - b);
+    for (const x of allX) {
+      const existing = anchors.find((ax) => Math.abs(ax - x) <= 22);
+      if (!existing) {
+        anchors.push(x);
+      }
+    }
+    anchors.sort((a, b) => a - b);
+
+    if (anchors.length >= 2 && anchors.length <= 20) {
+      const alignedMatrix = rawLineSpans.map((spans) => {
+        const row = Array.from({ length: anchors.length }, () => '');
+        for (const span of spans) {
+          let bestIdx = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < anchors.length; i++) {
+            const dist = Math.abs(span.x - anchors[i]);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = i;
+            }
+          }
+          row[bestIdx] = row[bestIdx] ? `${row[bestIdx]} ${span.text}` : span.text;
+        }
+        return row;
+      });
+
+      return [
+        {
+          id: 'pdf-table',
+          label: `ข้อมูลจาก PDF (${pdf.numPages} หน้า · ${alignedMatrix.length} แถว)`,
+          matrix: alignedMatrix,
+        },
+      ];
+    }
+  }
+
+  const maxCols = rawLineSpans.reduce((m, r) => Math.max(m, r.length), 0);
+  if (maxCols >= 2 && rawLineSpans.length >= 2) {
+    const normalized = rawLineSpans.map((spans) => {
+      const copy = spans.map((s) => s.text);
       while (copy.length < maxCols) copy.push('');
       return copy;
     });
@@ -510,15 +667,18 @@ function extractJsonSources(text: string): ExtractedSource[] {
     }
   }
 
-  // Case 2: Wrapper object { data / items / rows / projects: [...] }
+  // Case 2: Wrapper object { data / items / rows / projects / plans / result: [...] } or single record
   let arrayData: unknown[] | null = Array.isArray(parsed) ? parsed : null;
   if (!arrayData && parsed && typeof parsed === 'object') {
     const rec = parsed as Record<string, unknown>;
-    for (const key of ['data', 'items', 'rows', 'projects', 'plans']) {
+    for (const key of ['data', 'items', 'rows', 'projects', 'plans', 'records', 'result']) {
       if (Array.isArray(rec[key])) {
         arrayData = rec[key] as unknown[];
         break;
       }
+    }
+    if (!arrayData && ('title' in rec || 'โครงการ' in rec || 'plannedAmount' in rec)) {
+      arrayData = [rec];
     }
   }
 
@@ -538,20 +698,19 @@ function extractJsonSources(text: string): ExtractedSource[] {
   );
   if (objects.length === 0) return [];
 
-  const keys = Array.from(new Set(objects.flatMap((o) => Object.keys(o))));
-  const matrix: string[][] = [
-    keys,
-    ...objects.map((o) =>
-      keys.map((k) => {
-        const v = o[k];
-        if (v === null || v === undefined) return '';
-        if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-        return String(v).trim();
-      })
-    ),
-  ];
+  const normalized = normalizeJsonObjectsToRecords(objects);
+  if (normalized.records.length > 0) {
+    return [
+      {
+        id: 'json-objects-direct',
+        label: `ข้อมูล JSON (${normalized.records.length} รายการ)`,
+        matrix: normalized.matrix,
+        directRecords: normalized.records,
+      },
+    ];
+  }
 
-  return [{ id: 'json-objects', label: `ข้อมูล JSON (${objects.length} รายการ)`, matrix }];
+  return [{ id: 'json-objects', label: `ข้อมูล JSON (${objects.length} รายการ)`, matrix: normalized.matrix }];
 }
 
 function normalizeJsonObjectsToRecords(objects: Record<string, unknown>[]): {
@@ -566,6 +725,7 @@ function normalizeJsonObjectsToRecords(objects: Record<string, unknown>[]): {
         const v = o[k];
         if (v === null || v === undefined) return '';
         if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+        if (typeof v === 'object') return JSON.stringify(v);
         return String(v).trim();
       })
     ),
@@ -582,40 +742,89 @@ function normalizeJsonObjectsToRecords(objects: Record<string, unknown>[]): {
   }
 
   const now = new Date().toISOString();
-  const records: BudgetRecord[] = objects.map((o, idx) => ({
-    id: typeof o.id === 'string' && o.id ? o.id : `imp-json-${idx + 1}`,
-    fiscalYear: (typeof o.fiscalYear === 'string' ? o.fiscalYear : '2570') as FiscalYear,
-    unitId: typeof o.unitId === 'string' ? o.unitId : DEFAULT_UNITS[0].id,
-    unitName: typeof o.unitName === 'string' ? o.unitName : DEFAULT_UNITS[0].name,
-    planCode: typeof o.planCode === 'string' ? o.planCode : `IMP-${idx + 1}`,
-    title: String(o.title || ''),
-    category: (typeof o.category === 'string'
-      ? o.category
-      : 'ค่าตอบแทน / ค่าเบี้ยประชุม / ค่าใช้สอย') as ExpenseCategory,
-    recordType:
-      o.recordType === 'เบิกจ่ายจริง' ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
-    plannedAmount: Number(o.plannedAmount) || 0,
-    disbursedAmount: Number(o.disbursedAmount) || 0,
-    status: RECORD_STATUS_OPTIONS.includes(o.status as RecordStatus)
-      ? (o.status as RecordStatus)
-      : 'วางแผน / รอดำเนินการ',
-    actionDate: typeof o.actionDate === 'string' ? o.actionDate : now.slice(0, 10),
-    documentRef: typeof o.documentRef === 'string' ? o.documentRef : '',
-    note: typeof o.note === 'string' ? o.note : '',
-    updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : now,
-    budgetSection: typeof o.budgetSection === 'string' ? o.budgetSection : undefined,
-    outputName: typeof o.outputName === 'string' ? o.outputName : undefined,
-    itemNo: typeof o.itemNo === 'string' ? o.itemNo : undefined,
-    parentTitle: typeof o.parentTitle === 'string' ? o.parentTitle : undefined,
-    venue: typeof o.venue === 'string' ? o.venue : undefined,
-    isCompleted: typeof o.isCompleted === 'boolean' ? o.isCompleted : undefined,
-    approvalStatus: typeof o.approvalStatus === 'string' ? o.approvalStatus : undefined,
-    sentFromPlanDate: typeof o.sentFromPlanDate === 'string' ? o.sentFromPlanDate : undefined,
-    targetQuarter: typeof o.targetQuarter === 'string' ? o.targetQuarter : undefined,
-    scheduleText: typeof o.scheduleText === 'string' ? o.scheduleText : undefined,
-    targetGroup: typeof o.targetGroup === 'string' ? o.targetGroup : undefined,
-    outcomeSummary: typeof o.outcomeSummary === 'string' ? o.outcomeSummary : undefined,
-  }));
+  const records: BudgetRecord[] = objects.map((o, idx) => {
+    const rawUnitName = typeof o.unitName === 'string' ? o.unitName : '';
+    const resolvedUnit = rawUnitName
+      ? resolveUnitByLabel(rawUnitName, DEFAULT_UNITS)
+      : DEFAULT_UNITS.find((u) => u.id === o.unitId) || DEFAULT_UNITS[0];
+
+    const plannedAmt =
+      typeof o.plannedAmount === 'number'
+        ? o.plannedAmount
+        : parseAmount(String(o.plannedAmount ?? '0'));
+    const disbursedAmt =
+      typeof o.disbursedAmount === 'number'
+        ? o.disbursedAmount
+        : parseAmount(String(o.disbursedAmount ?? '0'));
+
+    const rawTrackingStage =
+      typeof o.trackingStage === 'string' ? mapLegacyStage(o.trackingStage) : undefined;
+    const rawRisk =
+      typeof o.riskLevel === 'string' &&
+      PROJECT_RISK_LEVELS.includes(o.riskLevel as ProjectRiskLevel)
+        ? (o.riskLevel as ProjectRiskLevel)
+        : undefined;
+
+    const baseRec: BudgetRecord = {
+      id: typeof o.id === 'string' && o.id ? o.id : `imp-json-${idx + 1}`,
+      fiscalYear: (typeof o.fiscalYear === 'string'
+        ? toArabicDigits(o.fiscalYear)
+        : '2570') as FiscalYear,
+      unitId: resolvedUnit.id,
+      unitName: resolvedUnit.name,
+      planCode: typeof o.planCode === 'string' ? o.planCode : `IMP-${idx + 1}`,
+      title: String(o.title || ''),
+      category: (typeof o.category === 'string'
+        ? o.category
+        : 'ค่าตอบแทน / ค่าเบี้ยประชุม / ค่าใช้สอย') as ExpenseCategory,
+      recordType:
+        o.recordType === 'เบิกจ่ายจริง' ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
+      plannedAmount: Number.isFinite(plannedAmt) ? plannedAmt : 0,
+      disbursedAmount: Number.isFinite(disbursedAmt) ? disbursedAmt : 0,
+      status: RECORD_STATUS_OPTIONS.includes(o.status as RecordStatus)
+        ? (o.status as RecordStatus)
+        : 'วางแผน / รอดำเนินการ',
+      actionDate:
+        typeof o.actionDate === 'string'
+          ? parseThaiShortDateToIso(o.actionDate, now.slice(0, 10))
+          : now.slice(0, 10),
+      documentRef: typeof o.documentRef === 'string' ? o.documentRef : '',
+      note: typeof o.note === 'string' ? o.note : '',
+      updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : now,
+      budgetSection: typeof o.budgetSection === 'string' ? o.budgetSection : undefined,
+      outputName: typeof o.outputName === 'string' ? o.outputName : undefined,
+      itemNo: typeof o.itemNo === 'string' ? toArabicDigits(o.itemNo) : undefined,
+      parentTitle: typeof o.parentTitle === 'string' ? o.parentTitle : undefined,
+      venue: typeof o.venue === 'string' ? o.venue : undefined,
+      isCompleted: typeof o.isCompleted === 'boolean' ? o.isCompleted : undefined,
+      approvalStatus: typeof o.approvalStatus === 'string' ? o.approvalStatus : undefined,
+      sentFromPlanDate:
+        typeof o.sentFromPlanDate === 'string' ? o.sentFromPlanDate : undefined,
+      targetQuarter:
+        typeof o.targetQuarter === 'string'
+          ? normalizeQuarterLabel(o.targetQuarter)
+          : undefined,
+      scheduleText: typeof o.scheduleText === 'string' ? o.scheduleText : undefined,
+      targetGroup: typeof o.targetGroup === 'string' ? o.targetGroup : undefined,
+      outcomeSummary: typeof o.outcomeSummary === 'string' ? o.outcomeSummary : undefined,
+      receivedDate: typeof o.receivedDate === 'string' ? o.receivedDate : undefined,
+      keyIssue: typeof o.keyIssue === 'string' ? o.keyIssue : undefined,
+      nextStep: typeof o.nextStep === 'string' ? o.nextStep : undefined,
+      dataAsOf: typeof o.dataAsOf === 'string' ? o.dataAsOf : undefined,
+      trackingStage: rawTrackingStage,
+      progressPct: typeof o.progressPct === 'number' ? o.progressPct : undefined,
+      riskLevel: rawRisk,
+      executiveNote: typeof o.executiveNote === 'string' ? o.executiveNote : undefined,
+    };
+
+    const resolved = resolveTrackingDetails(baseRec);
+    return {
+      ...baseRec,
+      trackingStage: baseRec.trackingStage ?? resolved.stage,
+      progressPct: baseRec.progressPct ?? resolved.progressPct,
+      riskLevel: baseRec.riskLevel ?? resolved.riskLevel,
+    };
+  });
 
   return { records, matrix };
 }
@@ -851,22 +1060,11 @@ export function suggestColumnMapping(headers: string[]): ColumnMapping {
 }
 
 function normalizeIsoOrThaiDate(raw: string, fallbackIso: string): string {
-  const v = (raw || '').trim();
-  if (!v) return fallbackIso;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
-  const slash = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (slash) {
-    const d = slash[1].padStart(2, '0');
-    const m = slash[2].padStart(2, '0');
-    let y = parseInt(slash[3], 10);
-    if (y > 2400) y -= 543;
-    return `${y}-${m}-${d}`;
-  }
-  return fallbackIso;
+  return parseThaiShortDateToIso(toArabicDigits(raw || '').trim(), fallbackIso);
 }
 
 function parseBoolCompleted(raw: string, statusText: string, disbursedAmt: number): boolean {
-  const up = (raw || '').trim().toUpperCase();
+  const up = toArabicDigits(raw || '').trim().toUpperCase();
   if (
     up === 'TRUE' ||
     up === 'YES' ||
@@ -881,7 +1079,8 @@ function parseBoolCompleted(raw: string, statusText: string, disbursedAmt: numbe
   if (
     statusText.includes('เรียบร้อย') ||
     statusText.includes('เบิกจ่ายแล้ว') ||
-    statusText.includes('เสร็จสิ้น')
+    statusText.includes('เสร็จสิ้น') ||
+    statusText.includes('เสร็จสมบูรณ์')
   ) {
     return true;
   }
@@ -894,9 +1093,22 @@ function normalizeRecordStatus(raw: string, isCompleted: boolean): RecordStatus 
     return v as RecordStatus;
   }
   if (v.includes('ชะลอ') || v.includes('ยกเลิก')) return 'ชะลอ/ยกเลิก';
-  if (v.includes('เรียบร้อย') || isCompleted) return 'ดำเนินการเรียบร้อยแล้ว';
   if (v.includes('เบิกจ่ายแล้ว')) return 'เบิกจ่ายแล้ว';
-  if (v.includes('ระหว่าง')) return 'อยู่ระหว่างดำเนินการ';
+  if (v.includes('เรียบร้อย') || v.includes('เสร็จสมบูรณ์') || v.includes('เสร็จสิ้น') || isCompleted) {
+    return 'ดำเนินการเรียบร้อยแล้ว';
+  }
+  if (
+    v.includes('ระหว่าง') ||
+    v.includes('กำลัง') ||
+    v.includes('เสนอ') ||
+    v.includes('อพช') ||
+    v.includes('ตรวจสอบ') ||
+    v.includes('รับคืน') ||
+    v.includes('แก้ไข') ||
+    v.includes('อนุมัติ')
+  ) {
+    return 'อยู่ระหว่างดำเนินการ';
+  }
   return 'วางแผน / รอดำเนินการ';
 }
 
@@ -1011,15 +1223,16 @@ export function buildRecordsFromSource(
     }
 
     const rawTitle = getCell(row, 'title').replace(/\s*\n+\s*/g, ' ').trim();
-    const rawItem = getCell(row, 'itemNo');
+    const rawItem = toArabicDigits(getCell(row, 'itemNo'));
     const plannedAmt = parseAmount(getCell(row, 'plannedAmount'));
     const disbursedRawAmt = parseAmount(getCell(row, 'disbursedAmount'));
 
-    // Skip footer summary rows from app CSV exports
+    // Skip footer summary rows
     if (
       rawTitle.startsWith('สรุปกรอบงบประมาณ') ||
       rawItem.startsWith('สรุปกรอบงบประมาณ') ||
-      rawTitle === 'รวมทั้งหมด'
+      rawTitle === 'รวมทั้งหมด' ||
+      rawTitle.startsWith('รวมทั้งสิ้น')
     ) {
       break;
     }
@@ -1027,7 +1240,7 @@ export function buildRecordsFromSource(
     // Fallback: if no title column mapped, find longest non-numeric text cell in row
     const title =
       rawTitle ||
-      row.find((c) => c.trim().length > 2 && !/^[\d,.\s]+$/.test(c.trim()))?.trim() ||
+      row.find((c) => c.trim().length > 2 && !/^[\d,.\s๐-๙]+$/.test(c.trim()))?.trim() ||
       '';
     if (!title) continue;
 
@@ -1044,12 +1257,12 @@ export function buildRecordsFromSource(
     const parentTitle = getCell(row, 'parentTitle');
     const venue = getCell(row, 'venue');
     const approvalStatus = getCell(row, 'approvalStatus');
-    const receivedDate = getCell(row, 'receivedDate');
+    const receivedDate = toArabicDigits(getCell(row, 'receivedDate'));
     const keyIssue = getCell(row, 'keyIssue').replace(/\s*\n+\s*/g, ' · ').trim();
     const nextStep = getCell(row, 'nextStep').replace(/\s*\n+\s*/g, ' · ').trim();
     const sentFromPlanDate = normalizeSentDate(getCell(row, 'sentFromPlanDate')) || receivedDate;
-    const targetQuarter = getCell(row, 'targetQuarter');
-    const scheduleText = getCell(row, 'scheduleText');
+    const targetQuarter = normalizeQuarterLabel(getCell(row, 'targetQuarter'));
+    const scheduleText = toArabicDigits(getCell(row, 'scheduleText'));
     const targetGroup = getCell(row, 'targetGroup');
     const outcomeSummary =
       getCell(row, 'outcomeSummary') || (nextStep ? `ขั้นตอนต่อไป: ${nextStep}` : '');

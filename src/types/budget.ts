@@ -158,7 +158,7 @@ export const DEFAULT_UNITS: DepartmentUnit[] = [
   {
     id: 'unit-07',
     code: '07',
-    name: 'ฝ่ายบริหารทั่วไป',
+    name: 'ฝ่ายอำนวยการ',
     division: 'อำนวยการและการคลัง',
   },
 ];
@@ -194,7 +194,12 @@ export function resolveUnitByLabel(
   if (clean.includes('วิทยาลัย') || clean.includes('วพช')) {
     return units.find((u) => u.id === 'unit-06') || units[5] || units[0];
   }
-  if (clean.includes('บริหารทั่วไป') || clean.includes('ฝบท')) {
+  if (
+    clean.includes('อำนวยการ') ||
+    clean.includes('บริหารทั่วไป') ||
+    clean.includes('ฝบท') ||
+    clean.includes('ฝอ.')
+  ) {
     return units.find((u) => u.id === 'unit-07') || units[6] || units[0];
   }
 
