@@ -748,14 +748,16 @@ export function parseProjectApprovalStatusMatrix(
   if (matrix.length < 2) return [];
 
   let headerIdx = -1;
-  for (let r = 0; r < Math.min(matrix.length, 15); r++) {
+  for (let r = 0; r < Math.min(matrix.length, 20); r++) {
     const cells = matrix[r].map((c) => (c || '').replace(/\s+/g, ' ').trim());
     const hasProj = cells.some(
       (h) => h.includes('โครงการ') || h.includes('แผนงานงบประมาณ') || h.includes('กิจกรรม')
     );
     const hasApprovalCols =
       cells.some((h) => h.includes('สถานะปัจจุบัน') || h.includes('วันที่รับเรื่อง')) &&
-      cells.some((h) => h.includes('ประเด็นสำคัญ') || h.includes('ขั้นตอนต่อไป'));
+      cells.some(
+        (h) => h.includes('ประเด็นสำคัญ') || h.includes('ขั้นตอนต่อไป') || h.includes('หมายเหตุ')
+      );
     if (hasProj && hasApprovalCols) {
       headerIdx = r;
       break;
@@ -800,14 +802,14 @@ export function parseProjectApprovalStatusMatrix(
   const titleCol = findCol(
     [
       (h) => h.includes('แผนงานงบประมาณ'),
-      (h) => h.includes('โครงการ'),
+      (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ') && !h.includes('หลัก'),
       (h) => h.includes('กิจกรรม'),
     ],
     1
   );
 
   const colIdx = {
-    itemNo: findCol([(h) => h === 'ที่', (h) => h.includes('ลำดับ')], 0),
+    itemNo: findCol([(h) => h === 'ที่', (h) => h.startsWith('ที่/'), (h) => h.includes('ลำดับ')], 0),
     title: titleCol,
     budget: findCol(
       [
@@ -817,7 +819,11 @@ export function parseProjectApprovalStatusMatrix(
           !isDisbursedHeader(h) &&
           !isRemainingHeader(h) &&
           !isTitleLikeHeader(h) &&
-          (h.includes('งบประมาณ') || h.includes('วงเงิน') || h.includes('จัดสรร') || h.includes('จำนวนเงิน')),
+          (h.includes('งบประมาณ') ||
+            h.includes('วงเงิน') ||
+            h.includes('จัดสรร') ||
+            h.includes('จำนวนเงิน') ||
+            h === 'งบ'),
       ],
       2
     ),
@@ -840,11 +846,29 @@ export function parseProjectApprovalStatusMatrix(
       ],
       -1
     ),
-    unitRaw: findCol([(h) => h.includes('กลุ่มงาน'), (h) => h.includes('หน่วยงาน')], 3),
+    unitRaw: findCol(
+      [(h) => h.includes('กลุ่มงาน') && !h.includes('รับคืน'), (h) => h.includes('หน่วยงาน'), (h) => h.includes('สังกัด')],
+      3
+    ),
     receivedDate: findCol([(h) => h.includes('วันที่รับเรื่อง'), (h) => h.includes('รับเรื่อง')], 4),
-    currentState: findCol([(h) => h.includes('สถานะปัจจุบัน'), (h) => h === 'สถานะ'], 5),
-    keyIssue: findCol([(h) => h.includes('ประเด็นสำคัญ'), (h) => h.includes('ประเด็น')], 6),
+    sentFromPlanDate: findCol([(h) => h.includes('ออกจาก') && h.includes('ปสผ')], -1),
+    currentState: findCol(
+      [(h) => h.includes('สถานะปัจจุบัน'), (h) => h.includes('สถานะขออนุมัติ'), (h) => h === 'สถานะ'],
+      5
+    ),
+    keyIssue: findCol(
+      [(h) => h.includes('ประเด็นสำคัญ'), (h) => h.includes('ประเด็น'), (h) => h.includes('หมายเหตุ')],
+      6
+    ),
     nextStep: findCol([(h) => h.includes('ขั้นตอนต่อไป'), (h) => h.includes('ดำเนินการต่อ')], 7),
+    completedRaw: findCol([(h) => h.includes('ดำเนินการเรียบร้อย'), (h) => h.includes('แล้วเสร็จ')], -1),
+    targetQuarter: findCol([(h) => h.includes('ไตรมาส')], -1),
+    venue: findCol([(h) => h.includes('สถานที่'), (h) => h.includes('พื้นที่')], -1),
+    targetGroup: findCol([(h) => h.includes('กลุ่มเป้าหมาย')], -1),
+    budgetSection: findCol([(h) => h.includes('หมวดงบ')], -1),
+    outputName: findCol([(h) => h.includes('ผลผลิต')], -1),
+    executiveNote: findCol([(h) => h.includes('ข้อสั่งการ')], -1),
+    documentRef: findCol([(h) => h.includes('เอกสาร'), (h) => h.includes('ลิงก์'), (h) => h.toLowerCase().includes('url')], -1),
   };
 
   const getCell = (cols: string[], idx: number): string =>
@@ -852,6 +876,10 @@ export function parseProjectApprovalStatusMatrix(
 
   const now = new Date().toISOString();
   const records: BudgetRecord[] = [];
+  const usedIds = new Set<string>();
+  let lastResolvedUnit = units[0];
+  let currentSectionHeader = '';
+  let currentOutputHeader = '';
 
   for (let i = headerIdx + 1; i < matrix.length; i++) {
     const cols = matrix[i];
@@ -859,7 +887,8 @@ export function parseProjectApprovalStatusMatrix(
 
     const joinedRow = cols.map((c) => (c || '').trim()).filter(Boolean).join(' ');
     if (
-      joinedRow.includes('ข้อมูล ณ วันที่') ||
+      joinedRow.startsWith('ข้อมูล ณ วันที่') ||
+      joinedRow.startsWith('ณ วันที่') ||
       joinedRow.startsWith('หมายเหตุ') ||
       joinedRow.startsWith('สรุปกรอบงบประมาณ') ||
       joinedRow.startsWith('รวมทั้งสิ้น')
@@ -867,7 +896,10 @@ export function parseProjectApprovalStatusMatrix(
       continue;
     }
 
-    const rawTitle = getCell(cols, colIdx.title).replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const rawTitle = getCell(cols, colIdx.title)
+      .replace(/\s*\n+\s*/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
     const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
     const budgetRaw = getCell(cols, colIdx.budget);
     const disbursedRaw = getCell(cols, colIdx.disbursed);
@@ -878,9 +910,23 @@ export function parseProjectApprovalStatusMatrix(
 
     const budget = parseAmount(budgetRaw);
     if (!rawTitle && budget === 0 && !disbursedRaw && !remainingRaw) continue;
+
+    // Detect mid-table section/output headers (only when no itemNo, unit, or budget)
+    if (!itemNo && !unitRaw && budget === 0 && !disbursedRaw && !remainingRaw) {
+      if (rawTitle.startsWith('งบ') || rawTitle.includes('งบฝึกอบรม')) {
+        currentSectionHeader = rawTitle;
+        continue;
+      }
+      if (rawTitle.includes('ผลผลิตที่')) {
+        currentOutputHeader = rawTitle;
+        continue;
+      }
+    }
+
     if (!rawTitle && !itemNo) continue;
 
     const receivedDate = toArabicDigits(getCell(cols, colIdx.receivedDate));
+    const sentFromPlanDate = normalizeSentDate(getCell(cols, colIdx.sentFromPlanDate));
     const currentState = getCell(cols, colIdx.currentState);
     const keyIssue = getCell(cols, colIdx.keyIssue)
       .replace(/\s*\n+\s*/g, ' · ')
@@ -890,22 +936,54 @@ export function parseProjectApprovalStatusMatrix(
       .replace(/\s*\n+\s*/g, ' · ')
       .replace(/\s{2,}/g, ' ')
       .trim();
+    const completedRaw = getCell(cols, colIdx.completedRaw).toUpperCase();
+    const rowQuarter = normalizeQuarterLabel(getCell(cols, colIdx.targetQuarter)) || defaultQuarter;
+    const venue = getCell(cols, colIdx.venue);
+    const targetGroup = getCell(cols, colIdx.targetGroup);
+    const explicitSection = getCell(cols, colIdx.budgetSection);
+    const explicitOutput = getCell(cols, colIdx.outputName);
+    const explicitExecutiveNote = getCell(cols, colIdx.executiveNote);
+    const documentRef = getCell(cols, colIdx.documentRef);
 
-    const resolvedUnit = unitRaw ? resolveUnitByLabel(unitRaw, units) : units[0];
+    let resolvedUnit: DepartmentUnit;
+    if (unitRaw) {
+      resolvedUnit = resolveUnitByLabel(unitRaw, units);
+      lastResolvedUnit = resolvedUnit;
+    } else if (!itemNo && lastResolvedUnit) {
+      resolvedUnit = lastResolvedUnit;
+    } else {
+      resolvedUnit = units[0];
+    }
+
     const isTrainingBudget =
       rawTitle.includes('งบอบรม') ||
       rawTitle.includes('ฝึกอบรม') ||
       rawTitle.includes('หลักสูตร') ||
-      rawTitle.includes('ประชุมเชิงปฏิบัติการ');
-    const budgetSection = rawTitle.includes('งบอบรม') ? 'งบฝึกอบรม' : 'งบดำเนินงาน';
-    const outputName = isTrainingBudget
-      ? 'โครงการฝึกอบรมบุคลากรกรมการพัฒนาชุมชน'
-      : 'ผลผลิตที่ 1 การจัดการฐานข้อมูลเพื่อการพัฒนาชุมชน';
+      rawTitle.includes('ประชุมเชิงปฏิบัติการ') ||
+      currentSectionHeader.includes('ฝึกอบรม');
+    const budgetSection =
+      explicitSection ||
+      (rawTitle.includes('งบอบรม') || currentSectionHeader.includes('ฝึกอบรม')
+        ? 'งบฝึกอบรม'
+        : currentSectionHeader || 'งบดำเนินงาน');
+    const outputName =
+      explicitOutput ||
+      currentOutputHeader ||
+      (isTrainingBudget
+        ? 'โครงการฝึกอบรมบุคลากรกรมการพัฒนาชุมชน'
+        : 'ผลผลิตที่ 1 การจัดการฐานข้อมูลเพื่อการพัฒนาชุมชน');
 
-    const fallbackDate = quarterToIsoDate(defaultQuarter, fiscalYear);
+    const fallbackDate = quarterToIsoDate(rowQuarter, fiscalYear);
     const actionDate = parseThaiShortDateToIso(receivedDate, fallbackDate);
 
     const explicitCompleted =
+      completedRaw === 'TRUE' ||
+      completedRaw === 'YES' ||
+      completedRaw === '1' ||
+      completedRaw === 'ใช่' ||
+      completedRaw.includes('เรียบร้อย') ||
+      completedRaw.includes('เสร็จ') ||
+      completedRaw === '✓' ||
       currentState.includes('เสร็จสิ้น') ||
       currentState.includes('เสร็จสมบูรณ์') ||
       currentState.includes('เบิกจ่ายแล้ว') ||
@@ -930,8 +1008,17 @@ export function parseProjectApprovalStatusMatrix(
         ? 'ดำเนินการเรียบร้อยแล้ว'
         : 'อยู่ระหว่างดำเนินการ';
 
+    const baseId = `s01-${fiscalYear}-${itemNo || records.length + 1}`;
+    let recordId = baseId;
+    let suffix = 2;
+    while (usedIds.has(recordId)) {
+      recordId = `${baseId}-${suffix}`;
+      suffix++;
+    }
+    usedIds.add(recordId);
+
     const baseRecord: BudgetRecord = {
-      id: `s01-${fiscalYear}-${itemNo || records.length + 1}`,
+      id: recordId,
       fiscalYear,
       unitId: resolvedUnit.id,
       unitName: resolvedUnit.name,
@@ -943,29 +1030,30 @@ export function parseProjectApprovalStatusMatrix(
       disbursedAmount: reconciled.disbursedAmount,
       status,
       actionDate,
-      documentRef: '',
+      documentRef,
       note: keyIssue,
       updatedAt: now,
       budgetSection,
       outputName,
       itemNo,
       parentTitle: '',
-      venue: '',
+      venue,
       isCompleted,
       approvalStatus: currentState || 'ตรวจสอบภายใน',
-      sentFromPlanDate: receivedDate,
-      targetQuarter: defaultQuarter,
+      sentFromPlanDate,
+      targetQuarter: rowQuarter,
       scheduleText: receivedDate ? `รับเรื่อง ${receivedDate}` : '',
-      targetGroup: '',
+      targetGroup,
       outcomeSummary: nextStep ? `ขั้นตอนต่อไป: ${nextStep}` : '',
       receivedDate,
       keyIssue,
       nextStep,
       dataAsOf: dataAsOf || undefined,
       executiveNote:
-        keyIssue && nextStep
+        explicitExecutiveNote ||
+        (keyIssue && nextStep
           ? `${keyIssue} → ${nextStep}`
-          : keyIssue || nextStep || '',
+          : keyIssue || nextStep || ''),
     };
 
     const resolved = resolveTrackingDetails(baseRecord);

@@ -182,13 +182,19 @@ export function resolveUnitByLabel(
   ) {
     return units.find((u) => u.id === 'unit-02') || units[1] || units[0];
   }
-  if (clean.includes('วิจัย')) {
+  if (clean.includes('วิจัย') || clean.includes('วจ.') || clean === 'วจ' || clean.includes('กง.วจ')) {
     return units.find((u) => u.id === 'unit-03') || units[2] || units[0];
   }
-  if (clean.includes('จัดการความรู้') || lower === 'km' || lower.includes('km.')) {
+  if (
+    clean.includes('จัดการความรู้') ||
+    lower === 'km' ||
+    lower.includes('km.') ||
+    clean.includes('จค.') ||
+    clean === 'จค'
+  ) {
     return units.find((u) => u.id === 'unit-04') || units[3] || units[0];
   }
-  if (clean.includes('วิทยบริการ') || clean.includes('ศวบ')) {
+  if (clean.includes('วิทยบริการ') || clean.includes('ศวบ') || clean.includes('ศว.')) {
     return units.find((u) => u.id === 'unit-05') || units[4] || units[0];
   }
   if (clean.includes('วิทยาลัย') || clean.includes('วพช')) {
@@ -198,7 +204,8 @@ export function resolveUnitByLabel(
     clean.includes('อำนวยการ') ||
     clean.includes('บริหารทั่วไป') ||
     clean.includes('ฝบท') ||
-    clean.includes('ฝอ.')
+    clean.includes('ฝอ.') ||
+    clean === 'ฝอ'
   ) {
     return units.find((u) => u.id === 'unit-07') || units[6] || units[0];
   }
@@ -336,7 +343,7 @@ export function resolveTrackingDetails(
   const approval = (r.approvalStatus || '').trim();
   const issueAndNext = `${r.keyIssue || ''} ${r.nextStep || ''}`.trim();
   const needsRevision = hasEditOrReturnKeyword(approval) || hasEditOrReturnKeyword(issueAndNext);
-  const isSubmittedToDg = approval.includes('อพช') || approval.includes('อนุมัติโครงการแล้ว');
+  const isSubmittedToDg = approval.includes('อพช') || approval.includes('อนุมัติแล้ว') || approval.includes('อนุมัติโครงการแล้ว');
   const isDone = Boolean(
     r.isCompleted || r.status === 'ดำเนินการเรียบร้อยแล้ว' || r.status === 'เบิกจ่ายแล้ว'
   );
@@ -353,8 +360,17 @@ export function resolveTrackingDetails(
     stage = 'กลุ่มงานรับคืน/แก้ไข';
   } else if (approval.includes('ตรวจสอบภายใน')) {
     stage = 'อยู่ระหว่างตรวจสอบภายใน';
-  } else if (approval.includes('อนุมัติโครงการแล้ว') || approval.includes('ศพช.')) {
+  } else if (
+    approval.includes('อนุมัติโครงการแล้ว') ||
+    approval.includes('อนุมัติแล้ว') ||
+    approval.includes('ศพช.')
+  ) {
     stage = 'อนุมัติแล้ว';
+  } else if (
+    approval.includes('ดำเนินโครงการ') ||
+    approval.includes('กำลังดำเนินการ')
+  ) {
+    stage = 'อยู่ระหว่างดำเนินโครงการ';
   } else if (
     approval.includes('ปสผ') ||
     approval.includes('เสนอ') ||

@@ -105,10 +105,19 @@ export async function readAttachedFileDatabase(
 
   let records = parseProjectApprovalStatusMatrix(matrix, detectedYear, units);
   if (records.length === 0) {
+    let fallbackDataAsOf = '';
+    for (let r = matrix.length - 1; r >= 0; r--) {
+      const joined = matrix[r].map((c) => (c || '').trim()).filter(Boolean).join(' ');
+      if (joined.includes('ข้อมูล ณ วันที่') || joined.startsWith('ณ วันที่')) {
+        fallbackDataAsOf = joined;
+        break;
+      }
+    }
     records = parseOperationalPlanMatrix(matrix, detectedYear, units).map((r) => {
       const resolved = resolveTrackingDetails(r);
       return {
         ...r,
+        dataAsOf: r.dataAsOf || fallbackDataAsOf || undefined,
         trackingStage: r.trackingStage ?? resolved.stage,
         progressPct: r.progressPct ?? resolved.progressPct,
         riskLevel: r.riskLevel ?? resolved.riskLevel,

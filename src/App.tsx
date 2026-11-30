@@ -369,6 +369,10 @@ export default function App() {
               return [...snapshot.ceilings, ...otherYears];
             });
           }
+
+          if (hashChanged && snapshot.records.length > 0) {
+            setSelectedYear(targetYear);
+          }
         }
 
         if (opts.mode === 'manual') {
