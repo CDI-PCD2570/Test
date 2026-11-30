@@ -24,7 +24,7 @@ import {
 import { BudgetCharts } from './components/BudgetCharts';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExecutiveReport } from './components/ExecutiveReport';
-import { GoogleSheetModal } from './components/GoogleSheetModal';
+import { GoogleSheetPickerModal } from './components/GoogleSheetPickerModal';
 import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import {
@@ -209,7 +209,7 @@ export default function App() {
   // Workspace Navigation View
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('dashboard');
 
-  // Initial Google Sheet ID priority: URL ?sheetId=... -> localStorage -> server saved connection
+  // Initial Google Sheet priority: URL ?sheetId=... -> localStorage -> server saved connection
   const initialSheetChoice = useMemo(() => {
     const fromUrl = readGoogleSheetConnectionFromUrl();
     const fromStorage = loadSheetConnectionMeta();
@@ -246,8 +246,9 @@ export default function App() {
     initialSheetChoice.fromUrlChangedSheet ? [] : initialState?.records || []
   );
 
-  // Google Account & Sheet ID Connection State
+  // Google Account & Sheet Connection State
   const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [savedSheets, setSavedSheets] = useState<GoogleSheetConnectionInfo[]>([]);
   const [sheetConnection, setSheetConnection] = useState<GoogleSheetConnectionInfo | null>(
@@ -300,9 +301,10 @@ export default function App() {
 
   // Monitor Google Sign-In state and sync saved sheets from Firestore
   useEffect(() => {
-    const unsubscribe = initFirebaseAuth((user) => {
+    const unsubscribe = initFirebaseAuth((user, accessToken) => {
       googleUserRef.current = user;
       setGoogleUser(user);
+      setGoogleAccessToken(accessToken);
       if (user) {
         void listUserSavedSheets(user.uid)
           .then((list) => setSavedSheets(list))
@@ -456,7 +458,7 @@ export default function App() {
 
   const lastManualConnectKeyRef = useRef<string | null>(null);
 
-  // Sync live data from connected Google Sheet ID
+  // Sync live data from connected Google Sheet
   const syncFromGoogleSheet = useCallback(
     async (
       target: GoogleSheetConnectionInfo,
@@ -500,16 +502,19 @@ export default function App() {
           setDbSyncVersion((v) => v + 1);
         }
 
+        const displayTitle =
+          snapshot.spreadsheetTitle || target.spreadsheetTitle || 'Google Sheet';
+
         if (mode === 'manual') {
           if (snapshot.records.length === 0) {
             showNotice(
               'info',
-              `เชื่อมต่อ Google Sheet ID "${target.sheetId}" แล้ว แต่ยังไม่พบแถวข้อมูลโครงการในแท็บที่เลือก`
+              `เชื่อมต่อ "${displayTitle}" แล้ว แต่ยังไม่พบแถวข้อมูลโครงการในแท็บที่เลือก`
             );
           } else {
             showNotice(
               'success',
-              `ซิงค์ข้อมูลจาก Google Sheet ID "${target.sheetId}" สำเร็จ (${snapshot.records.length} รายการ)`
+              `ซิงค์ข้อมูลจาก "${displayTitle}" สำเร็จ (${snapshot.records.length} รายการ)`
             );
           }
         } else if (mode === 'poll' && prevHash && hashChanged) {
@@ -522,7 +527,7 @@ export default function App() {
         const msg =
           err instanceof Error
             ? err.message
-            : 'ไม่สามารถดึงข้อมูลล่าสุดจาก Google Sheet ID ได้';
+            : 'ไม่สามารถดึงข้อมูลล่าสุดจาก Google Sheet ได้';
         if (throwOnError) {
           throw err;
         }
@@ -592,7 +597,8 @@ export default function App() {
   const handleSignInGoogle = useCallback(async () => {
     setIsSigningInGoogle(true);
     try {
-      const user = await signInWithGoogle();
+      const { user, accessToken } = await signInWithGoogle();
+      setGoogleAccessToken(accessToken);
       if (sheetConnectionRef.current) {
         await saveFirestoreSheetConnection(sheetConnectionRef.current, user).catch(() => {});
       }
@@ -602,6 +608,9 @@ export default function App() {
         'success',
         `เชื่อมต่อบัญชี Google สำเร็จ (${user.displayName || user.email})`
       );
+      if (!sheetConnectionRef.current) {
+        setSheetModalOpen(true);
+      }
     } catch (err) {
       showNotice(
         'error',
@@ -615,6 +624,7 @@ export default function App() {
   const handleSignOutGoogle = useCallback(async () => {
     try {
       await signOutFromGoogle();
+      setGoogleAccessToken(null);
       showNotice('info', 'ออกจากระบบบัญชี Google แล้ว');
     } catch {
       // ignore
@@ -623,12 +633,14 @@ export default function App() {
 
   const handleConnectGoogleSheet = async (input: {
     sheetId: string;
+    spreadsheetTitle?: string;
     sheetName?: string;
     gid?: string;
     autoSyncSeconds: number;
   }) => {
     const candidate: GoogleSheetConnectionInfo = {
       sheetId: input.sheetId,
+      spreadsheetTitle: input.spreadsheetTitle,
       sheetName: input.sheetName,
       gid: input.gid,
       autoSyncSeconds: input.autoSyncSeconds,
@@ -715,7 +727,7 @@ export default function App() {
     setSystemRefreshKey((k) => k + 1);
     setConfirmBusy(false);
     setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-    showNotice('info', 'ตัดการเชื่อมต่อ Google Sheet ID และล้างข้อมูลบนหน้าจอเรียบร้อยแล้ว');
+    showNotice('info', 'ตัดการเชื่อมต่อ Google Sheet และล้างข้อมูลบนหน้าจอเรียบร้อยแล้ว');
   }, [showNotice]);
 
   const handleDisconnectGoogleSheet = () => {
@@ -723,9 +735,13 @@ export default function App() {
       isOpen: true,
       title: 'ยืนยันการตัดการเชื่อมต่อ Google Sheet?',
       description:
-        'ระบบจะยกเลิกการเชื่อมต่อกับ Google Sheet ID นี้และล้างข้อมูลที่แสดงบนหน้าจอทั้งหมด',
+        'ระบบจะยกเลิกการเชื่อมต่อกับ Google Sheet นี้และล้างข้อมูลที่แสดงบนหน้าจอทั้งหมด',
       details: sheetConnection
-        ? [`Sheet ID: ${sheetConnection.sheetId}`]
+        ? [
+            `ไฟล์: ${sheetConnection.spreadsheetTitle || 'Google Sheet'}${
+              sheetConnection.sheetName ? ` · แท็บ "${sheetConnection.sheetName}"` : ''
+            }`,
+          ]
         : undefined,
       confirmLabel: 'ตัดการเชื่อมต่อ',
       cancelLabel: 'ยกเลิก',
@@ -875,13 +891,13 @@ export default function App() {
       isOpen: true,
       title: 'ยืนยันรีเซ็ตข้อมูลและซิงค์ใหม่?',
       description: sheetConnection
-        ? 'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจาก Google Sheet ID ใหม่ทั้งหมด'
+        ? 'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจาก Google Sheet ใหม่ทั้งหมด'
         : 'ตัวกรองและข้อมูลทั้งหมดในเครื่องจะถูกล้าง',
       details: [
         `รายการปัจจุบันในระบบ: ${records.length} รายการ`,
         sheetConnection
-          ? `ซิงค์ใหม่จาก Sheet ID: ${sheetConnection.sheetId}`
-          : 'ยังไม่ได้เชื่อมต่อ Google Sheet ID',
+          ? `ซิงค์ใหม่จาก: ${sheetConnection.spreadsheetTitle || 'Google Sheet'}`
+          : 'ยังไม่ได้เชื่อมต่อ Google Sheet',
       ],
       confirmLabel: 'ยืนยันรีเซ็ต',
       cancelLabel: 'ยกเลิก',
@@ -1107,7 +1123,7 @@ export default function App() {
               className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
             >
               <Sheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-              <span>{sheetConnection ? 'ตั้งค่า Sheet ID' : 'เชื่อมต่อ Google Sheet ID'}</span>
+              <span>{sheetConnection ? 'เลือก/เปลี่ยนชีต' : 'เลือกชีตจาก Google'}</span>
             </button>
 
             <button
@@ -1129,17 +1145,14 @@ export default function App() {
         key={systemRefreshKey}
         className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6"
       >
-        {/* Google Sheet ID Connection Strip */}
+        {/* Google Sheet Connection Strip */}
         {sheetConnection ? (
           <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/75 px-4 py-2.5 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <Sheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span className="min-w-0">
-                เชื่อมต่อ Google Sheet ID:{' '}
-                <strong className="font-mono">{sheetConnection.sheetId}</strong>
-                {sheetConnection.spreadsheetTitle
-                  ? ` (${sheetConnection.spreadsheetTitle})`
-                  : ''}
+                เชื่อมต่อ Google Sheet:{' '}
+                <strong>{sheetConnection.spreadsheetTitle || 'Google Sheets'}</strong>
                 {sheetConnection.sheetName ? ` · แท็บ "${sheetConnection.sheetName}"` : ''}
                 {sheetConnection.autoSyncSeconds > 0
                   ? ` · อัปเดตอัตโนมัติทุก ${sheetConnection.autoSyncSeconds} วินาที`
@@ -1187,7 +1200,7 @@ export default function App() {
                 className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 <Link2 className="h-3 w-3" />
-                เปลี่ยน Sheet ID
+                เปลี่ยนชีต
               </button>
               <button
                 type="button"
@@ -1204,17 +1217,60 @@ export default function App() {
             <div className="flex items-center gap-2.5 min-w-0">
               <Sheet className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>
-                ยังไม่ได้เชื่อมต่อฐานข้อมูล Google Sheet — กรุณาระบุ <strong>Google Sheet ID</strong> เพื่อดึงข้อมูลและอัปเดตทันที
+                ยังไม่ได้เชื่อมต่อ Google Sheet — เชื่อมต่อบัญชี Google แล้วเลือกไฟล์ชีตเพื่อดึงข้อมูลและอัปเดตทันที
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setSheetModalOpen(true)}
-              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              เชื่อมต่อ Google Sheet ID
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!googleUser && (
+                <button
+                  type="button"
+                  onClick={() => void handleSignInGoogle()}
+                  disabled={isSigningInGoogle}
+                  className="gsi-material-button"
+                >
+                  <div className="gsi-material-button-state" />
+                  <div className="gsi-material-button-content-wrapper">
+                    <div className="gsi-material-button-icon">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        style={{ display: 'block' }}
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                        <path fill="none" d="M0 0h48v48H0z" />
+                      </svg>
+                    </div>
+                    <span className="gsi-material-button-contents">
+                      {isSigningInGoogle ? 'กำลังเชื่อมต่อ...' : 'เชื่อมต่อ Google'}
+                    </span>
+                  </div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSheetModalOpen(true)}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                <Sheet className="h-3.5 w-3.5" />
+                เลือกชีตจาก Google
+              </button>
+            </div>
           </div>
         )}
 
@@ -1422,11 +1478,12 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Google Sheet ID Connection Modal */}
-      <GoogleSheetModal
+      {/* Google Sheet Picker Modal */}
+      <GoogleSheetPickerModal
         isOpen={sheetModalOpen}
         connection={sheetConnection}
         googleUser={googleUser}
+        googleAccessToken={googleAccessToken}
         savedSheets={savedSheets}
         isConnecting={isSyncingSheet}
         isSigningInGoogle={isSigningInGoogle}

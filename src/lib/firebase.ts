@@ -29,8 +29,28 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
+export const GOOGLE_WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/spreadsheets.readonly',
+] as const;
+
 const googleProvider = new GoogleAuthProvider();
+for (const scope of GOOGLE_WORKSPACE_SCOPES) {
+  googleProvider.addScope(scope);
+}
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Strict in-memory token caching (never persisted to localStorage/sessionStorage)
+let isSigningIn = false;
+let cachedGoogleAccessToken: string | null = null;
+
+export function getGoogleAccessToken(): string | null {
+  return cachedGoogleAccessToken;
+}
+
+export function clearGoogleAccessToken(): void {
+  cachedGoogleAccessToken = null;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -117,9 +137,14 @@ export function formatGoogleAuthError(err: unknown): string {
   return err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อบัญชี Google ได้';
 }
 
-export function initFirebaseAuth(onChange: (user: User | null) => void): () => void {
+export function initFirebaseAuth(
+  onChange: (user: User | null, accessToken: string | null) => void
+): () => void {
   return onAuthStateChanged(auth, (user) => {
-    onChange(user);
+    if (!user && !isSigningIn) {
+      cachedGoogleAccessToken = null;
+    }
+    onChange(user, user ? cachedGoogleAccessToken : null);
   });
 }
 
@@ -157,17 +182,29 @@ export async function upsertUserProfile(user: User): Promise<void> {
   }
 }
 
-export async function signInWithGoogle(): Promise<User> {
+export async function signInWithGoogle(): Promise<{
+  user: User;
+  accessToken: string | null;
+}> {
+  isSigningIn = true;
   try {
     const result = await signInWithPopup(auth, googleProvider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    cachedGoogleAccessToken = credential?.accessToken || null;
     await upsertUserProfile(result.user);
-    return result.user;
+    return {
+      user: result.user,
+      accessToken: cachedGoogleAccessToken,
+    };
   } catch (err) {
     throw new Error(formatGoogleAuthError(err));
+  } finally {
+    isSigningIn = false;
   }
 }
 
 export async function signOutFromGoogle(): Promise<void> {
+  cachedGoogleAccessToken = null;
   await signOut(auth);
 }
 

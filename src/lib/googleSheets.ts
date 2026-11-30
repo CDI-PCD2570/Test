@@ -1,4 +1,8 @@
 import {
+  clearGoogleAccessToken,
+  getGoogleAccessToken,
+} from './firebase';
+import {
   BudgetCeiling,
   BudgetRecord,
   DEFAULT_UNITS,
@@ -21,7 +25,7 @@ export function parseGoogleSheetInput(rawInput: string): {
 } {
   const trimmed = (rawInput || '').trim().replace(/^["']|["']$/g, '');
   if (!trimmed) {
-    throw new Error('กรุณากรอก Google Sheet ID หรือ URL ของ Google Sheets');
+    throw new Error('กรุณาเลือกไฟล์ Google Sheets จากบัญชี Google ของคุณ');
   }
 
   const gidMatch = trimmed.match(/[?&#]gid=(\d+)/);
@@ -53,13 +57,13 @@ export function parseGoogleSheetInput(rawInput: string): {
     };
   }
 
-  // Raw Google Sheet ID
+  // Raw Google Spreadsheet ID
   if (/^(?:e\/)?[a-zA-Z0-9_-]{10,160}$/.test(trimmed)) {
     return { sheetId: trimmed };
   }
 
   throw new Error(
-    'รูปแบบ Google Sheet ID ไม่ถูกต้อง กรุณากรอกรหัส Sheet ID (หลัง /d/) หรือวางลิงก์ Google Sheets เต็มรูปแบบ'
+    'ข้อมูลไฟล์ Google Sheets ไม่ถูกต้อง กรุณาเลือกไฟล์จากรายการ Google Drive อีกครั้ง'
   );
 }
 
@@ -221,11 +225,217 @@ interface ServerSheetFetchResponse {
   error?: string;
 }
 
+export interface GoogleDriveSpreadsheetFile {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  ownerName?: string;
+  webViewLink?: string;
+}
+
+function parseGoogleApiErrorPayload(rawText: string): {
+  reason?: string;
+  message?: string;
+  activationUrl?: string;
+} {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; activationUrl?: string }>;
+        details?: Array<{ reason?: string; metadata?: { activationUrl?: string } }>;
+      };
+    };
+    const firstErr = parsed?.error?.errors?.[0];
+    const firstDetail = parsed?.error?.details?.find((d) => d.metadata?.activationUrl || d.reason);
+    return {
+      reason: firstErr?.reason || firstDetail?.reason,
+      message: parsed?.error?.message,
+      activationUrl: firstErr?.activationUrl || firstDetail?.metadata?.activationUrl,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export async function listUserGoogleSpreadsheets(
+  accessToken: string,
+  searchQuery = ''
+): Promise<GoogleDriveSpreadsheetFile[]> {
+  if (!accessToken) {
+    throw new Error('กรุณาเชื่อมต่อ Google เพื่อดูรายการไฟล์ Google Sheets');
+  }
+
+  const trimmedQuery = searchQuery.trim();
+  const escaped = trimmedQuery.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const qParts = [
+    "mimeType='application/vnd.google-apps.spreadsheet'",
+    'trashed=false',
+  ];
+  if (escaped) {
+    qParts.push(`name contains '${escaped}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: qParts.join(' and '),
+    fields: 'files(id,name,modifiedTime,webViewLink,owners(displayName))',
+    orderBy: 'modifiedTime desc',
+    pageSize: '30',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    const rawText = await res.text();
+    const info = parseGoogleApiErrorPayload(rawText);
+    if (res.status === 401) {
+      clearGoogleAccessToken();
+      throw new Error('สิทธิ์การเชื่อมต่อ Google หมดอายุ กรุณากดเชื่อมต่อ Google ใหม่อีกครั้ง');
+    }
+    if (res.status === 403) {
+      if (info.reason === 'insufficientPermissions') {
+        clearGoogleAccessToken();
+        throw new Error(
+          'ยังไม่ได้อนุญาตสิทธิ์อ่านรายการไฟล์ Google Sheets กรุณากดเชื่อมต่อ Google และอนุญาตสิทธิ์ให้ครบถ้วน'
+        );
+      }
+      if (info.reason === 'accessNotConfigured' || info.reason === 'SERVICE_DISABLED') {
+        throw new Error(
+          'โปรเจกต์ Google Cloud ยังไม่ได้เปิดใช้งาน Google Drive API' +
+            (info.message ? ` (${info.message})` : '')
+        );
+      }
+      throw new Error(info.message || 'ไม่มีสิทธิ์เข้าถึงรายการไฟล์ใน Google Drive');
+    }
+    throw new Error(info.message || `ไม่สามารถดึงรายการไฟล์ Google Sheets ได้ (${res.status})`);
+  }
+
+  const json = (await res.json()) as {
+    files?: Array<{
+      id?: string;
+      name?: string;
+      modifiedTime?: string;
+      webViewLink?: string;
+      owners?: Array<{ displayName?: string }>;
+    }>;
+  };
+
+  return (json.files || [])
+    .filter((f) => Boolean(f.id && f.name))
+    .map((f) => ({
+      id: String(f.id),
+      name: String(f.name),
+      modifiedTime: f.modifiedTime,
+      ownerName: f.owners?.[0]?.displayName,
+      webViewLink: f.webViewLink,
+    }));
+}
+
+export async function fetchSpreadsheetTabs(
+  spreadsheetId: string,
+  accessToken: string
+): Promise<{
+  spreadsheetTitle: string;
+  sheets: Array<{ sheetId: number; title: string }>;
+}> {
+  if (!accessToken) {
+    throw new Error('กรุณาเชื่อมต่อ Google ก่อนเลือกแท็บข้อมูล');
+  }
+
+  const res = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=properties.title,sheets(properties(sheetId,title,index))`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
+
+  if (!res.ok) {
+    const rawText = await res.text();
+    const info = parseGoogleApiErrorPayload(rawText);
+    if (res.status === 401) {
+      clearGoogleAccessToken();
+      throw new Error('สิทธิ์การเชื่อมต่อ Google หมดอายุ กรุณากดเชื่อมต่อ Google ใหม่อีกครั้ง');
+    }
+    throw new Error(info.message || `ไม่สามารถอ่านแท็บในไฟล์ Google Sheet ได้ (${res.status})`);
+  }
+
+  const meta = (await res.json()) as {
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
+  };
+
+  const sheets = (meta.sheets || [])
+    .map((s) => ({
+      sheetId: Number(s.properties?.sheetId ?? 0),
+      title: String(s.properties?.title || '').trim(),
+    }))
+    .filter((s) => Boolean(s.title));
+
+  return {
+    spreadsheetTitle: meta.properties?.title || 'Google Sheet',
+    sheets,
+  };
+}
+
 async function fetchDirectFromBrowserFallback(
-  connection: Pick<GoogleSheetConnectionInfo, 'sheetId' | 'sheetName' | 'gid'>
+  connection: Pick<GoogleSheetConnectionInfo, 'sheetId' | 'sheetName' | 'gid'>,
+  accessToken: string | null
 ): Promise<ServerSheetFetchResponse> {
   const sheetId = connection.sheetId.trim();
   const ts = Date.now();
+
+  if (accessToken && !sheetId.startsWith('e/')) {
+    const meta = await fetchSpreadsheetTabs(sheetId, accessToken);
+    let targetTitle = meta.sheets[0]?.title || 'Sheet1';
+    if (connection.sheetName?.trim()) {
+      const matched = meta.sheets.find(
+        (s) => s.title.toLowerCase() === connection.sheetName!.trim().toLowerCase()
+      );
+      if (matched) targetTitle = matched.title;
+    } else if (connection.gid?.trim()) {
+      const matched = meta.sheets.find((s) => String(s.sheetId) === connection.gid!.trim());
+      if (matched) targetTitle = matched.title;
+    }
+
+    const escapedRange = `'${targetTitle.replace(/'/g, "''")}'`;
+    const valRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(escapedRange)}?valueRenderOption=FORMATTED_VALUE`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    if (valRes.ok) {
+      const valJson = (await valRes.json()) as { values?: unknown[][] };
+      const values = Array.isArray(valJson.values)
+        ? valJson.values.map((row) =>
+            Array.isArray(row) ? row.map((c) => (c == null ? '' : String(c))) : []
+          )
+        : [];
+      return {
+        source: 'api',
+        sheetId,
+        spreadsheetTitle: meta.spreadsheetTitle,
+        sheetName: targetTitle,
+        availableSheets: meta.sheets,
+        values,
+        hash: computeClientHash(JSON.stringify(values)),
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+  }
 
   let directUrl = '';
   if (sheetId.startsWith('e/')) {
@@ -245,7 +455,7 @@ async function fetchDirectFromBrowserFallback(
   const sample = text.slice(0, 500).trim().toLowerCase();
   if (!res.ok || !text.trim() || sample.startsWith('<!doctype html') || sample.startsWith('<html')) {
     throw new Error(
-      'ไม่สามารถเข้าถึง Google Sheet นี้ได้ กรุณาตั้งค่าแชร์ไฟล์เป็น "ทุกคนที่มีลิงก์" (ผู้มีสิทธิ์อ่าน) แล้วลองใหม่อีกครั้ง'
+      'ไม่สามารถเข้าถึง Google Sheet นี้ได้ กรุณาเชื่อมต่อ Google หรือเปิดสิทธิ์การอ่านให้ไฟล์ชีตนี้'
     );
   }
 
@@ -260,10 +470,15 @@ async function fetchDirectFromBrowserFallback(
 }
 
 export async function fetchGoogleSheetSnapshot(
-  connection: Pick<GoogleSheetConnectionInfo, 'sheetId' | 'sheetName' | 'gid'>,
+  connection: Pick<
+    GoogleSheetConnectionInfo,
+    'sheetId' | 'sheetName' | 'gid' | 'spreadsheetTitle'
+  >,
   units: DepartmentUnit[] = DEFAULT_UNITS,
-  fiscalYearHint: FiscalYear = '2570'
+  fiscalYearHint: FiscalYear = '2570',
+  explicitAccessToken?: string | null
 ): Promise<GoogleSheetSnapshot> {
+  const accessToken = explicitAccessToken ?? getGoogleAccessToken();
   const params = new URLSearchParams({
     sheetId: connection.sheetId.trim(),
     _t: String(Date.now()),
@@ -279,6 +494,9 @@ export async function fetchGoogleSheetSnapshot(
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     Pragma: 'no-cache',
   };
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
+  }
 
   let payload: Partial<ServerSheetFetchResponse> | null = null;
   let serverErrorMessage = '';
@@ -295,6 +513,9 @@ export async function fetchGoogleSheetSnapshot(
       if (res.ok) {
         payload = json;
       } else {
+        if (res.status === 401 && accessToken) {
+          clearGoogleAccessToken();
+        }
         serverErrorMessage = json.error || `เกิดข้อผิดพลาด (${res.status})`;
       }
     }
@@ -304,13 +525,13 @@ export async function fetchGoogleSheetSnapshot(
 
   if (!payload) {
     try {
-      payload = await fetchDirectFromBrowserFallback(connection);
+      payload = await fetchDirectFromBrowserFallback(connection, accessToken);
     } catch (fallbackErr) {
       throw new Error(
         serverErrorMessage ||
           (fallbackErr instanceof Error
             ? fallbackErr.message
-            : 'ไม่สามารถดึงข้อมูลจาก Google Sheet ID นี้ได้')
+            : 'ไม่สามารถดึงข้อมูลจาก Google Sheet ที่เลือกได้')
       );
     }
   }
@@ -357,7 +578,7 @@ export async function fetchGoogleSheetSnapshot(
       unitName: 'กรอบงบประมาณตั้งต้นรวม',
       category: 'กรอบงบประมาณตั้งต้น',
       allocatedAmount: 0,
-      note: `เชื่อมต่อจาก Google Sheet ID: ${connection.sheetId}${payload.sheetName ? ` (${payload.sheetName})` : ''}`,
+      note: `เชื่อมต่อจาก Google Sheet: ${payload.spreadsheetTitle || connection.spreadsheetTitle || 'Google Sheets'}${payload.sheetName ? ` (${payload.sheetName})` : ''}`,
       updatedAt: now,
     },
   ];

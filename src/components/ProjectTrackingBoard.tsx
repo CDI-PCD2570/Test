@@ -535,7 +535,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           </h3>
           <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-300">
             {records.length === 0
-              ? 'กรุณาเชื่อมต่อฐานข้อมูลด้วย Google Sheet ID เพื่อแสดงและติดตามโครงการแบบอัปเดตอัตโนมัติ'
+              ? 'กรุณาเชื่อมต่อบัญชี Google และเลือกไฟล์ Google Sheet เพื่อแสดงและติดตามโครงการแบบอัปเดตอัตโนมัติ'
               : 'ลองล้างคำค้นหาหรือเลือกดูทุกหมวดหมู่'}
           </p>
 
@@ -546,7 +546,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                 onClick={onLoadStarterTemplate}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
               >
-                เชื่อมต่อ Google Sheet ID
+                เลือกชีตจาก Google
               </button>
             </div>
           ) : (
