@@ -1,0 +1,193 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'sp.cddtrain@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidAppSheetConfig(data) {
+      return data.keys().hasAll(['sheetId', 'autoSyncSeconds', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['sheetId', 'sheetName', 'gid', 'spreadsheetTitle', 'autoSyncSeconds', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.sheetId is string &&
+        data.sheetId.size() >= 10 &&
+        data.sheetId.size() <= 160 &&
+        data.sheetId.matches('^(?:e\\/)?[a-zA-Z0-9_-]{10,160}$') &&
+        isValidOptionalString(data, 'sheetName', 120) &&
+        (!( 'gid' in data ) || (data.gid is string && data.gid.size() <= 30 && data.gid.matches('^[0-9]+$'))) &&
+        isValidOptionalString(data, 'spreadsheetTitle', 200) &&
+        data.autoSyncSeconds is number &&
+        data.autoSyncSeconds in [0, 3, 5, 10, 30, 60] &&
+        data.updatedByUid is string &&
+        data.updatedByUid.size() >= 1 &&
+        data.updatedByUid.size() <= 128 &&
+        data.updatedByUid == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        isValidOptionalString(data, 'photoURL', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedSheet(data, userId) {
+      return data.keys().hasAll(['ownerId', 'sheetId', 'autoSyncSeconds', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'sheetId', 'sheetName', 'gid', 'spreadsheetTitle', 'autoSyncSeconds', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId == request.auth.uid &&
+        data.ownerId == userId &&
+        data.sheetId is string &&
+        data.sheetId.size() >= 10 &&
+        data.sheetId.size() <= 160 &&
+        data.sheetId.matches('^(?:e\\/)?[a-zA-Z0-9_-]{10,160}$') &&
+        isValidOptionalString(data, 'sheetName', 120) &&
+        (!( 'gid' in data ) || (data.gid is string && data.gid.size() <= 30 && data.gid.matches('^[0-9]+$'))) &&
+        isValidOptionalString(data, 'spreadsheetTitle', 200) &&
+        data.autoSyncSeconds is number &&
+        data.autoSyncSeconds in [0, 3, 5, 10, 30, 60] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Health check document for client SDK startup validation
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Shared Google Sheet configuration (non-PII, single named doc only)
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'default_sheet';
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(configId) &&
+        configId == 'default_sheet' &&
+        isValidAppSheetConfig(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(configId) &&
+        configId == 'default_sheet' &&
+        isValidAppSheetConfig(incoming()) && (
+          isAdmin() || (
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['sheetId', 'sheetName', 'gid', 'spreadsheetTitle', 'autoSyncSeconds', 'updatedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() &&
+        isValidId(configId) &&
+        configId == 'default_sheet' &&
+        (isAdmin() || existing().updatedByUid == request.auth.uid);
+    }
+
+    // Per-user profile & saved Google Sheets
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().uid == existing().uid &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /saved_sheets/{savedId} {
+        allow get: if isValidId(userId) &&
+          isValidId(savedId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isSignedIn() &&
+          isOwner(userId) &&
+          resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(savedId) &&
+          isOwner(userId) &&
+          isValidSavedSheet(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(savedId) &&
+          isValidSavedSheet(incoming(), userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().ownerId == existing().ownerId &&
+              incoming().createdAt == existing().createdAt &&
+              incoming().updatedAt == request.time &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['sheetId', 'sheetName', 'gid', 'spreadsheetTitle', 'autoSyncSeconds', 'updatedAt'])
+            )
+          );
+        allow delete: if isVerifiedUser() &&
+          isValidId(userId) &&
+          isValidId(savedId) &&
+          (isOwner(userId) || isAdmin()) &&
+          exists(/databases/$(database)/documents/users/$(userId));
+      }
+    }
+  }
+}

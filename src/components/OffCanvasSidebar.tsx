@@ -1,10 +1,12 @@
 import React, { useEffect } from 'react';
+import { User } from 'firebase/auth';
 import {
   Activity,
   Calendar,
   ChevronRight,
   ClipboardList,
   Link2,
+  LogOut,
   Moon,
   RefreshCw,
   Share2,
@@ -22,6 +24,8 @@ interface OffCanvasSidebarProps {
   selectedYear: FiscalYear;
   filteredCount: number;
   sheetConnection: GoogleSheetConnectionInfo | null;
+  googleUser: User | null;
+  isSigningInGoogle: boolean;
   isSyncingSheet: boolean;
   isDark: boolean;
   logoUrl: string;
@@ -33,6 +37,8 @@ interface OffCanvasSidebarProps {
   onOpenSheetModal: () => void;
   onSyncSheetNow: () => void;
   onCopyShareUrl: () => void;
+  onSignInGoogle: () => void;
+  onSignOutGoogle: () => void;
   onToggleTheme: () => void;
 }
 
@@ -42,6 +48,8 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   selectedYear,
   filteredCount,
   sheetConnection,
+  googleUser,
+  isSigningInGoogle,
   isSyncingSheet,
   isDark,
   logoUrl,
@@ -53,6 +61,8 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   onOpenSheetModal,
   onSyncSheetNow,
   onCopyShareUrl,
+  onSignInGoogle,
+  onSignOutGoogle,
   onToggleTheme,
 }) => {
   useEffect(() => {
@@ -278,6 +288,91 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
                   </>
                 )}
               </div>
+            </div>
+          </div>
+
+          <div className="border-t border-slate-100 dark:border-slate-800/80" />
+
+          {/* Google Account Connection */}
+          <div>
+            <div className="px-2.5 pb-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+              บัญชี Google
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-800/60">
+              {googleUser ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    {googleUser.photoURL ? (
+                      <img
+                        src={googleUser.photoURL}
+                        alt={googleUser.displayName || 'Google Avatar'}
+                        referrerPolicy="no-referrer"
+                        className="h-7 w-7 shrink-0 rounded-full border border-slate-200 object-cover dark:border-slate-700"
+                      />
+                    ) : (
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                        {(googleUser.displayName || googleUser.email || 'G').slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-semibold text-slate-900 dark:text-white">
+                        {googleUser.displayName || 'ผู้ใช้งาน Google'}
+                      </div>
+                      <div className="truncate text-[10px] text-slate-500 dark:text-slate-400">
+                        {googleUser.email}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSignOutGoogle}
+                    className="inline-flex min-h-[30px] w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    ออกจากระบบ Google
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignInGoogle}
+                  disabled={isSigningInGoogle}
+                  className="gsi-material-button w-full"
+                >
+                  <div className="gsi-material-button-state" />
+                  <div className="gsi-material-button-content-wrapper">
+                    <div className="gsi-material-button-icon">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        style={{ display: 'block' }}
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                        <path fill="none" d="M0 0h48v48H0z" />
+                      </svg>
+                    </div>
+                    <span className="gsi-material-button-contents">
+                      {isSigningInGoogle ? 'กำลังเชื่อมต่อ...' : 'เชื่อมต่อกับ Google'}
+                    </span>
+                  </div>
+                </button>
+              )}
             </div>
           </div>
 

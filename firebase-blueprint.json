@@ -1,0 +1,128 @@
+{
+  "entities": {
+    "AppSheetConfig": {
+      "title": "AppSheetConfig",
+      "description": "Shared Google Sheet ID configuration remembered for all users of the web app.",
+      "type": "object",
+      "properties": {
+        "sheetId": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(?:e\\/)?[a-zA-Z0-9_-]{10,160}$"
+        },
+        "sheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "gid": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^[0-9]+$"
+        },
+        "spreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "autoSyncSeconds": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sheetId", "autoSyncSeconds", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Google user profile record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserSavedSheet": {
+      "title": "UserSavedSheet",
+      "description": "Google Sheet connection saved under a signed-in user's account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sheetId": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^(?:e\\/)?[a-zA-Z0-9_-]{10,160}$"
+        },
+        "sheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "gid": {
+          "type": "string",
+          "maxLength": 30,
+          "pattern": "^[0-9]+$"
+        },
+        "spreadsheetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "autoSyncSeconds": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "sheetId", "autoSyncSeconds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppSheetConfig" },
+      "description": "Stores the remembered default Google Sheet connection (default_sheet) for forwarded web app users."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Stores Google Sign-In user profile metadata isolated per user UID."
+    },
+    "/users/{userId}/saved_sheets/{savedId}": {
+      "schema": { "$ref": "#/entities/UserSavedSheet" },
+      "description": "Stores personal saved Google Sheet IDs per authenticated user."
+    }
+  }
+}

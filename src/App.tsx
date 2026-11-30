@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   AlertCircle,
   Check,
@@ -6,6 +7,7 @@ import {
   Coins,
   Filter,
   Link2,
+  LogOut,
   Menu,
   Moon,
   Receipt,
@@ -25,6 +27,15 @@ import { ExecutiveReport } from './components/ExecutiveReport';
 import { GoogleSheetModal } from './components/GoogleSheetModal';
 import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
+import {
+  clearFirestoreDefaultSheet,
+  initFirebaseAuth,
+  listUserSavedSheets,
+  loadFirestoreDefaultSheet,
+  saveFirestoreSheetConnection,
+  signInWithGoogle,
+  signOutFromGoogle,
+} from './lib/firebase';
 import {
   buildGoogleSheetShareUrl,
   clearServerSheetConnection,
@@ -235,7 +246,10 @@ export default function App() {
     initialSheetChoice.fromUrlChangedSheet ? [] : initialState?.records || []
   );
 
-  // Google Sheet ID Connection State
+  // Google Account & Sheet ID Connection State
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [savedSheets, setSavedSheets] = useState<GoogleSheetConnectionInfo[]>([]);
   const [sheetConnection, setSheetConnection] = useState<GoogleSheetConnectionInfo | null>(
     initialSheetChoice.connection
   );
@@ -271,6 +285,8 @@ export default function App() {
   unitsRef.current = units;
   const sheetConnectionRef = useRef(sheetConnection);
   sheetConnectionRef.current = sheetConnection;
+  const googleUserRef = useRef(googleUser);
+  googleUserRef.current = googleUser;
 
   const showNotice = useCallback((type: NoticeBanner['type'], message: string) => {
     setNotice({ type, message });
@@ -282,7 +298,26 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Load remembered connection from backend if user opened root URL in a fresh browser,
+  // Monitor Google Sign-In state and sync saved sheets from Firestore
+  useEffect(() => {
+    const unsubscribe = initFirebaseAuth((user) => {
+      googleUserRef.current = user;
+      setGoogleUser(user);
+      if (user) {
+        void listUserSavedSheets(user.uid)
+          .then((list) => setSavedSheets(list))
+          .catch(() => setSavedSheets([]));
+        if (sheetConnectionRef.current) {
+          void saveFirestoreSheetConnection(sheetConnectionRef.current, user).catch(() => {});
+        }
+      } else {
+        setSavedSheets([]);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Load remembered connection from backend or Firestore if user opened root URL in a fresh browser,
   // or sync existing local/URL connection to backend so others opening root URL get it too.
   useEffect(() => {
     let cancelled = false;
@@ -290,11 +325,14 @@ export default function App() {
       void saveServerSheetConnection(sheetConnectionRef.current);
       return;
     }
-    void loadServerSavedSheetConnection().then((serverConn) => {
-      if (cancelled || !serverConn || sheetConnectionRef.current) return;
-      sheetConnectionRef.current = serverConn;
-      setSheetConnection(serverConn);
-    });
+    void (async () => {
+      const serverConn = await loadServerSavedSheetConnection();
+      const remembered = serverConn || (await loadFirestoreDefaultSheet());
+      if (cancelled || !remembered || sheetConnectionRef.current) return;
+      sheetConnectionRef.current = remembered;
+      setSheetConnection(remembered);
+      void saveServerSheetConnection(remembered);
+    })();
     return () => {
       cancelled = true;
     };
@@ -551,6 +589,38 @@ export default function App() {
     syncFromGoogleSheet,
   ]);
 
+  const handleSignInGoogle = useCallback(async () => {
+    setIsSigningInGoogle(true);
+    try {
+      const user = await signInWithGoogle();
+      if (sheetConnectionRef.current) {
+        await saveFirestoreSheetConnection(sheetConnectionRef.current, user).catch(() => {});
+      }
+      const list = await listUserSavedSheets(user.uid).catch(() => []);
+      setSavedSheets(list);
+      showNotice(
+        'success',
+        `เชื่อมต่อบัญชี Google สำเร็จ (${user.displayName || user.email})`
+      );
+    } catch (err) {
+      showNotice(
+        'error',
+        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อกับบัญชี Google ได้'
+      );
+    } finally {
+      setIsSigningInGoogle(false);
+    }
+  }, [showNotice]);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    try {
+      await signOutFromGoogle();
+      showNotice('info', 'ออกจากระบบบัญชี Google แล้ว');
+    } catch {
+      // ignore
+    }
+  }, [showNotice]);
+
   const handleConnectGoogleSheet = async (input: {
     sheetId: string;
     sheetName?: string;
@@ -569,6 +639,11 @@ export default function App() {
       await syncFromGoogleSheet(candidate, 'manual', true);
       const updated = sheetConnectionRef.current || candidate;
       await saveServerSheetConnection(updated);
+      if (googleUserRef.current) {
+        await saveFirestoreSheetConnection(updated, googleUserRef.current).catch(() => {});
+        const list = await listUserSavedSheets(googleUserRef.current.uid).catch(() => []);
+        setSavedSheets(list);
+      }
       lastManualConnectKeyRef.current = `${updated.sheetId}|${updated.sheetName || ''}|${updated.gid || ''}`;
       setSheetModalOpen(false);
     } finally {
@@ -603,6 +678,7 @@ export default function App() {
     }
 
     void clearServerSheetConnection();
+    void clearFirestoreDefaultSheet(googleUserRef.current).catch(() => {});
     syncGoogleSheetUrlQuery(null);
 
     const emptyPayload: PersistedAppState = {
@@ -878,6 +954,8 @@ export default function App() {
         selectedYear={selectedYear}
         filteredCount={filteredRecords.length}
         sheetConnection={sheetConnection}
+        googleUser={googleUser}
+        isSigningInGoogle={isSigningInGoogle}
         isSyncingSheet={isSyncingSheet}
         isDark={isDark}
         logoUrl={CDD_EMBLEM_URL}
@@ -896,6 +974,12 @@ export default function App() {
         }}
         onCopyShareUrl={() => {
           void handleCopyShareUrl();
+        }}
+        onSignInGoogle={() => {
+          void handleSignInGoogle();
+        }}
+        onSignOutGoogle={() => {
+          void handleSignOutGoogle();
         }}
         onToggleTheme={() => setIsDark((d) => !d)}
       />
@@ -948,6 +1032,75 @@ export default function App() {
           </div>
 
           <div className="no-print flex shrink-0 items-center gap-2">
+            {googleUser ? (
+              <div className="inline-flex h-[38px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 text-xs dark:border-slate-700 dark:bg-slate-800">
+                {googleUser.photoURL ? (
+                  <img
+                    src={googleUser.photoURL}
+                    alt={googleUser.displayName || 'Google'}
+                    referrerPolicy="no-referrer"
+                    className="h-6 w-6 rounded-full object-cover"
+                  />
+                ) : (
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                    {(googleUser.displayName || googleUser.email || 'G').slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="hidden max-w-[140px] truncate font-medium text-slate-800 md:inline dark:text-slate-100">
+                  {googleUser.displayName || googleUser.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOutGoogle()}
+                  title="ออกจากระบบ Google"
+                  aria-label="ออกจากระบบ Google"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-700 dark:hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSignInGoogle()}
+                disabled={isSigningInGoogle}
+                className="gsi-material-button"
+              >
+                <div className="gsi-material-button-state" />
+                <div className="gsi-material-button-content-wrapper">
+                  <div className="gsi-material-button-icon">
+                    <svg
+                      version="1.1"
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 48 48"
+                      style={{ display: 'block' }}
+                    >
+                      <path
+                        fill="#EA4335"
+                        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                      />
+                      <path fill="none" d="M0 0h48v48H0z" />
+                    </svg>
+                  </div>
+                  <span className="gsi-material-button-contents hidden sm:inline">
+                    {isSigningInGoogle ? 'กำลังเชื่อมต่อ...' : 'เชื่อมต่อ Google'}
+                  </span>
+                </div>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setSheetModalOpen(true)}
@@ -1273,10 +1426,15 @@ export default function App() {
       <GoogleSheetModal
         isOpen={sheetModalOpen}
         connection={sheetConnection}
+        googleUser={googleUser}
+        savedSheets={savedSheets}
         isConnecting={isSyncingSheet}
+        isSigningInGoogle={isSigningInGoogle}
         onClose={() => setSheetModalOpen(false)}
         onConnect={handleConnectGoogleSheet}
         onDisconnect={handleDisconnectGoogleSheet}
+        onSignInGoogle={handleSignInGoogle}
+        onSignOutGoogle={handleSignOutGoogle}
       />
 
       {/* Explicit Confirmation Dialog */}

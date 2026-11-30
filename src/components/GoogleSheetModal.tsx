@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   Copy,
   Link2,
+  LogOut,
   RefreshCw,
   Share2,
   Sheet,
@@ -17,7 +19,10 @@ import { GoogleSheetConnectionInfo } from '../types/budget';
 interface GoogleSheetModalProps {
   isOpen: boolean;
   connection: GoogleSheetConnectionInfo | null;
+  googleUser: User | null;
+  savedSheets: GoogleSheetConnectionInfo[];
   isConnecting: boolean;
+  isSigningInGoogle: boolean;
   onClose: () => void;
   onConnect: (input: {
     sheetId: string;
@@ -26,6 +31,8 @@ interface GoogleSheetModalProps {
     autoSyncSeconds: number;
   }) => Promise<void>;
   onDisconnect: () => void;
+  onSignInGoogle: () => Promise<void>;
+  onSignOutGoogle: () => Promise<void>;
 }
 
 const SYNC_INTERVAL_OPTIONS = [
@@ -39,10 +46,15 @@ const SYNC_INTERVAL_OPTIONS = [
 export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
   isOpen,
   connection,
+  googleUser,
+  savedSheets,
   isConnecting,
+  isSigningInGoogle,
   onClose,
   onConnect,
   onDisconnect,
+  onSignInGoogle,
+  onSignOutGoogle,
 }) => {
   const [sheetInput, setSheetInput] = useState('');
   const [sheetName, setSheetName] = useState('');
@@ -219,6 +231,100 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
             <strong>"ทุกคนที่มีลิงก์" (Anyone with the link)</strong> → สิทธิ์{' '}
             <strong>ผู้มีสิทธิ์อ่าน</strong> (หรือใช้{' '}
             <strong>ไฟล์ → แชร์ → เผยแพร่ไปยังเว็บ</strong>) แล้ววาง Sheet ID หรือ URL ได้เลย
+          </div>
+
+          {/* Google Account Connection Card */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  เชื่อมต่อบัญชี Google
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  {googleUser
+                    ? `เชื่อมต่อแล้ว: ${googleUser.displayName || googleUser.email} (${googleUser.email})`
+                    : 'เข้าสู่ระบบด้วย Google เพื่อจดจำการเชื่อมต่อ Sheet ID ข้ามอุปกรณ์และส่งต่อให้ผู้อื่นได้ทันที'}
+                </div>
+              </div>
+
+              {googleUser ? (
+                <button
+                  type="button"
+                  onClick={() => void onSignOutGoogle()}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  ออกจากระบบ
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onSignInGoogle()}
+                  disabled={isSigningInGoogle}
+                  className="gsi-material-button"
+                >
+                  <div className="gsi-material-button-state" />
+                  <div className="gsi-material-button-content-wrapper">
+                    <div className="gsi-material-button-icon">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        style={{ display: 'block' }}
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                        <path fill="none" d="M0 0h48v48H0z" />
+                      </svg>
+                    </div>
+                    <span className="gsi-material-button-contents">
+                      {isSigningInGoogle ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
+                    </span>
+                  </div>
+                </button>
+              )}
+            </div>
+
+            {googleUser && savedSheets.length > 0 && (
+              <div className="mt-2.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                <div className="mb-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  ชีตที่บันทึกไว้ในบัญชี Google ของคุณ:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {savedSheets.map((item) => (
+                    <button
+                      key={`${item.sheetId}-${item.sheetName || ''}`}
+                      type="button"
+                      onClick={() => {
+                        setSheetInput(item.sheetId);
+                        setSheetName(item.sheetName || '');
+                        setAutoSyncSeconds(item.autoSyncSeconds ?? 5);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      <Sheet className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                      <span className="max-w-[180px] truncate">
+                        {item.spreadsheetTitle || item.sheetId}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {connection && (
