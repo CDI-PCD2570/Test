@@ -535,7 +535,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           </h3>
           <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-300">
             {records.length === 0
-              ? 'สามารถกดปุ่มด้านล่างเพื่อโหลดข้อมูลล่าสุดจากฐานข้อมูลที่เชื่อมต่ออยู่ได้ทันที'
+              ? 'กรุณาเชื่อมต่อฐานข้อมูลด้วย Google Sheet ID เพื่อแสดงและติดตามโครงการแบบอัปเดตอัตโนมัติ'
               : 'ลองล้างคำค้นหาหรือเลือกดูทุกหมวดหมู่'}
           </p>
 
@@ -544,9 +544,9 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
               <button
                 type="button"
                 onClick={onLoadStarterTemplate}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
               >
-                โหลดข้อมูลล่าสุดจากฐานข้อมูล (พ.ศ. {fiscalYear})
+                เชื่อมต่อ Google Sheet ID
               </button>
             </div>
           ) : (

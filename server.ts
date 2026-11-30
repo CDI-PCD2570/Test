@@ -1,37 +1,208 @@
 import crypto from 'crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
-import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 
 const PORT = Number(process.env.PORT || 3000);
-const DB_RELATIVE_PARTS = ['assets', 'aistudio', 'S1_c298de46'] as const;
+const SHEET_ID_PATTERN = /^[a-zA-Z0-9_-]{10,140}$/;
 
-function resolveDbFilePath(): string | null {
-  const candidates = [
-    path.resolve(process.cwd(), 'public', ...DB_RELATIVE_PARTS),
-    path.resolve(process.cwd(), 'dist', ...DB_RELATIVE_PARTS),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
+function setNoCacheHeaders(res: Response) {
+  res.setHeader(
+    'Cache-Control',
+    'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
+  );
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('Surrogate-Control', 'no-store');
 }
 
-function readDbFileSnapshot(): { buffer: Buffer; hash: string; mtimeMs: number } | null {
-  const filePath = resolveDbFilePath();
-  if (!filePath) return null;
-  try {
-    const stat = fs.statSync(filePath);
-    const buffer = fs.readFileSync(filePath);
-    const hash = crypto.createHash('sha256').update(buffer).digest('hex');
-    return { buffer, hash, mtimeMs: stat.mtimeMs };
-  } catch {
-    return null;
+function sha256(content: string): string {
+  return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
+function isHtmlAuthWall(text: string, contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  const sample = text.slice(0, 600).trim().toLowerCase();
+  return (
+    ct.includes('text/html') ||
+    sample.startsWith('<!doctype html') ||
+    sample.startsWith('<html') ||
+    sample.includes('accounts.google.com/servicelogin')
+  );
+}
+
+async function fetchPublicGoogleSheetCsv(
+  sheetId: string,
+  sheetName?: string,
+  gid?: string
+): Promise<{ csvText: string }> {
+  const ts = Date.now();
+  const urls: string[] = [];
+
+  if (sheetName && sheetName.trim()) {
+    urls.push(
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName.trim())}&_t=${ts}`
+    );
   }
+  if (gid && gid.trim()) {
+    urls.push(
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
+    );
+    urls.push(
+      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
+    );
+  }
+  urls.push(
+    `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&_t=${ts}`
+  );
+  urls.push(
+    `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&_t=${ts}`
+  );
+
+  let sawAuthWall = false;
+  let lastErrorStatus = 0;
+
+  for (const url of urls) {
+    try {
+      const upstream = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      });
+      const text = await upstream.text();
+      const ct = upstream.headers.get('content-type') || '';
+
+      if (isHtmlAuthWall(text, ct)) {
+        sawAuthWall = true;
+        continue;
+      }
+
+      if (upstream.ok && text.trim().length > 0) {
+        return { csvText: text };
+      }
+
+      lastErrorStatus = upstream.status;
+    } catch {
+      // Try next fallback URL
+    }
+  }
+
+  if (sawAuthWall) {
+    throw Object.assign(
+      new Error(
+        'ไม่สามารถเข้าถึง Google Sheet นี้ได้ เนื่องจากไม่ได้เปิดแชร์สาธารณะ กรุณาเปิดแชร์แบบ "ทุกคนที่มีลิงก์ดูได้" หรือเข้าสู่ระบบด้วยบัญชี Google'
+      ),
+      { statusCode: 401 }
+    );
+  }
+
+  throw Object.assign(
+    new Error(
+      `ไม่พบข้อมูลจาก Google Sheet ID นี้ หรือชีตไม่มีสิทธิ์เข้าถึง${lastErrorStatus ? ` (${lastErrorStatus})` : ''}`
+    ),
+    { statusCode: lastErrorStatus === 404 ? 404 : 502 }
+  );
+}
+
+async function fetchAuthenticatedGoogleSheet(
+  sheetId: string,
+  authHeader: string,
+  sheetName?: string,
+  gid?: string
+): Promise<{
+  spreadsheetTitle: string;
+  sheetName: string;
+  availableSheets: Array<{ sheetId: number; title: string }>;
+  values: string[][];
+}> {
+  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=properties.title,sheets(properties(sheetId,title,index))`;
+  const metaRes = await fetch(metaUrl, {
+    headers: {
+      Authorization: authHeader,
+      'Cache-Control': 'no-cache',
+    },
+  });
+
+  if (!metaRes.ok) {
+    const errBody = await metaRes.text();
+    const errMsg =
+      metaRes.status === 401 || metaRes.status === 403
+        ? 'สิทธิ์การเข้าถึง Google Sheet หมดอายุหรือไม่เพียงพอ กรุณาเข้าสู่ระบบด้วยบัญชี Google ใหม่อีกครั้ง'
+        : metaRes.status === 404
+          ? 'ไม่พบ Google Sheet ID นี้ในบัญชีของคุณ'
+          : `ไม่สามารถอ่านข้อมูล Google Sheets API ได้ (${metaRes.status})`;
+    throw Object.assign(new Error(errMsg), { statusCode: metaRes.status, details: errBody });
+  }
+
+  const meta = (await metaRes.json()) as {
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string; index?: number } }>;
+  };
+
+  const availableSheets = (meta.sheets || [])
+    .map((s) => ({
+      sheetId: Number(s.properties?.sheetId ?? 0),
+      title: String(s.properties?.title || '').trim(),
+    }))
+    .filter((s) => Boolean(s.title));
+
+  if (availableSheets.length === 0) {
+    throw Object.assign(new Error('ไม่พบแท็บชีตใน Google Spreadsheet นี้'), { statusCode: 404 });
+  }
+
+  let targetTitle = availableSheets[0].title;
+  if (sheetName && sheetName.trim()) {
+    const matchedByName = availableSheets.find(
+      (s) => s.title.toLowerCase() === sheetName.trim().toLowerCase()
+    );
+    if (matchedByName) {
+      targetTitle = matchedByName.title;
+    } else {
+      throw Object.assign(
+        new Error(`ไม่พบแท็บชีตชื่อ "${sheetName.trim()}" ในไฟล์นี้`),
+        { statusCode: 404 }
+      );
+    }
+  } else if (gid && gid.trim()) {
+    const matchedByGid = availableSheets.find((s) => String(s.sheetId) === gid.trim());
+    if (matchedByGid) {
+      targetTitle = matchedByGid.title;
+    }
+  }
+
+  const escapedRange = `'${targetTitle.replace(/'/g, "''")}'`;
+  const valuesUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(escapedRange)}?valueRenderOption=FORMATTED_VALUE`;
+  const valuesRes = await fetch(valuesUrl, {
+    headers: {
+      Authorization: authHeader,
+      'Cache-Control': 'no-cache',
+    },
+  });
+
+  if (!valuesRes.ok) {
+    throw Object.assign(
+      new Error(`ไม่สามารถอ่านข้อมูลจากแท็บ "${targetTitle}" ได้ (${valuesRes.status})`),
+      { statusCode: valuesRes.status }
+    );
+  }
+
+  const valuesPayload = (await valuesRes.json()) as { values?: unknown[][] };
+  const values: string[][] = Array.isArray(valuesPayload.values)
+    ? valuesPayload.values.map((row) =>
+        Array.isArray(row) ? row.map((cell) => (cell == null ? '' : String(cell))) : []
+      )
+    : [];
+
+  return {
+    spreadsheetTitle: meta.properties?.title || 'Google Spreadsheet',
+    sheetName: targetTitle,
+    availableSheets,
+    values,
+  };
 }
 
 async function startServer() {
@@ -39,116 +210,70 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('etag', false);
 
-  // Direct no-cache endpoint always reading the latest S1 database file from disk
-  app.get('/api/db/s1', (_req: Request, res: Response) => {
-    const snap = readDbFileSnapshot();
-    if (!snap) {
-      res.status(404).json({ error: 'Database file S1 not found' });
+  // Live Google Sheets proxy (reads public shared sheets or authenticated Sheets API v4 via client Bearer token)
+  app.get('/api/sheets/fetch', async (req: Request, res: Response) => {
+    setNoCacheHeaders(res);
+
+    const sheetId = String(req.query.sheetId || '').trim();
+    const sheetName = typeof req.query.sheetName === 'string' ? req.query.sheetName.trim() : '';
+    const gid = typeof req.query.gid === 'string' ? req.query.gid.trim() : '';
+    const authHeader =
+      typeof req.headers.authorization === 'string' &&
+      req.headers.authorization.startsWith('Bearer ')
+        ? req.headers.authorization
+        : '';
+
+    if (!SHEET_ID_PATTERN.test(sheetId)) {
+      res.status(400).json({ error: 'รูปแบบ Google Sheet ID ไม่ถูกต้อง' });
       return;
     }
 
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader(
-      'Cache-Control',
-      'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
-    );
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.setHeader('Surrogate-Control', 'no-store');
-    res.setHeader('X-DB-Hash', snap.hash);
-    res.setHeader('X-DB-Mtime', String(snap.mtimeMs));
-    res.status(200).send(snap.buffer);
-  });
-
-  // Server-Sent Events stream pushing immediate notifications when S01 changes on disk
-  const sseClients = new Set<Response>();
-  let lastKnownHash = readDbFileSnapshot()?.hash ?? '';
-
-  const broadcastIfChanged = () => {
-    const snap = readDbFileSnapshot();
-    if (!snap) return;
-    if (snap.hash !== lastKnownHash) {
-      lastKnownHash = snap.hash;
-      const payload = JSON.stringify({
-        hash: snap.hash,
-        mtimeMs: snap.mtimeMs,
-        updatedAt: new Date().toISOString(),
-      });
-      for (const client of sseClients) {
-        try {
-          client.write(`event: db-update\ndata: ${payload}\n\n`);
-        } catch {
-          sseClients.delete(client);
-        }
-      }
-    }
-  };
-
-  // Watch the directory containing S1_c298de46 and run a lightweight stat/hash check when clients listen
-  const watchDir = path.resolve(process.cwd(), 'public', 'assets', 'aistudio');
-  if (fs.existsSync(watchDir)) {
     try {
-      fs.watch(watchDir, (_eventType, filename) => {
-        if (!filename || filename === 'S1_c298de46') {
-          broadcastIfChanged();
-        }
-      });
-    } catch {
-      // Fallback interval below still guarantees rapid change detection
-    }
-  }
-
-  setInterval(() => {
-    if (sseClients.size > 0) {
-      broadcastIfChanged();
-    }
-  }, 300);
-
-  setInterval(() => {
-    for (const client of sseClients) {
-      try {
-        client.write(': ping\n\n');
-      } catch {
-        sseClients.delete(client);
+      if (authHeader) {
+        const apiResult = await fetchAuthenticatedGoogleSheet(
+          sheetId,
+          authHeader,
+          sheetName || undefined,
+          gid || undefined
+        );
+        const hash = sha256(JSON.stringify(apiResult.values));
+        res.status(200).json({
+          source: 'api',
+          sheetId,
+          spreadsheetTitle: apiResult.spreadsheetTitle,
+          sheetName: apiResult.sheetName,
+          availableSheets: apiResult.availableSheets,
+          values: apiResult.values,
+          hash,
+          fetchedAt: new Date().toISOString(),
+        });
+        return;
       }
+
+      const publicResult = await fetchPublicGoogleSheetCsv(
+        sheetId,
+        sheetName || undefined,
+        gid || undefined
+      );
+      const hash = sha256(publicResult.csvText);
+      res.status(200).json({
+        source: 'public-csv',
+        sheetId,
+        sheetName: sheetName || undefined,
+        gid: gid || undefined,
+        csvText: publicResult.csvText,
+        hash,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      const statusCode =
+        typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+          ? ((err as { statusCode: number }).statusCode || 500)
+          : 500;
+      const message =
+        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Sheets ได้';
+      res.status(statusCode).json({ error: message });
     }
-  }, 15000);
-
-  app.get('/api/db/s1/stream', (req: Request, res: Response) => {
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
-
-    const current = readDbFileSnapshot();
-    if (current) {
-      lastKnownHash = current.hash;
-    }
-
-    sseClients.add(res);
-    res.write(
-      `event: connected\ndata: ${JSON.stringify({
-        hash: lastKnownHash,
-        connectedAt: new Date().toISOString(),
-      })}\n\n`
-    );
-
-    req.on('close', () => {
-      sseClients.delete(res);
-    });
-  });
-
-  // Never allow caching of the attached S01 asset URL
-  app.use('/assets/aistudio', (_req, res, next) => {
-    res.setHeader(
-      'Cache-Control',
-      'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
-    );
-    res.setHeader('Pragma', 'no-cache');
-    res.setHeader('Expires', '0');
-    res.setHeader('Surrogate-Control', 'no-store');
-    next();
   });
 
   if (process.env.NODE_ENV !== 'production') {
@@ -159,19 +284,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(
-      express.static(distDir, {
-        etag: false,
-        setHeaders(res, filePath) {
-          if (filePath.includes('S1_c298de46')) {
-            res.setHeader(
-              'Cache-Control',
-              'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0'
-            );
-          }
-        },
-      })
-    );
+    app.use(express.static(distDir, { etag: false }));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });

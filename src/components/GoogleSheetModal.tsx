@@ -1,0 +1,358 @@
+import React, { useEffect, useState } from 'react';
+import { User } from 'firebase/auth';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Link2,
+  LogOut,
+  RefreshCw,
+  Sheet,
+  Unlink,
+  X,
+} from 'lucide-react';
+import {
+  getInMemoryGoogleToken,
+  parseGoogleSheetInput,
+  signInWithGoogleForSheets,
+  signOutGoogleForSheets,
+} from '../lib/googleSheets';
+import { GoogleSheetConnectionInfo } from '../types/budget';
+
+interface GoogleSheetModalProps {
+  isOpen: boolean;
+  connection: GoogleSheetConnectionInfo | null;
+  googleUser: User | null;
+  isConnecting: boolean;
+  onClose: () => void;
+  onConnect: (input: {
+    sheetId: string;
+    sheetName?: string;
+    gid?: string;
+    autoSyncSeconds: number;
+  }) => Promise<void>;
+  onDisconnect: () => void;
+}
+
+const SYNC_INTERVAL_OPTIONS = [
+  { value: 3, label: 'ทุก 3 วินาที (อัปเดตทันที)' },
+  { value: 5, label: 'ทุก 5 วินาที (แนะนำ)' },
+  { value: 10, label: 'ทุก 10 วินาที' },
+  { value: 30, label: 'ทุก 30 วินาที' },
+  { value: 0, label: 'อัปเดตด้วยตนเองเท่านั้น' },
+];
+
+export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
+  isOpen,
+  connection,
+  googleUser,
+  isConnecting,
+  onClose,
+  onConnect,
+  onDisconnect,
+}) => {
+  const [sheetInput, setSheetInput] = useState('');
+  const [sheetName, setSheetName] = useState('');
+  const [autoSyncSeconds, setAutoSyncSeconds] = useState<number>(5);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSheetInput(connection?.sheetId || '');
+    setSheetName(connection?.sheetName || '');
+    setAutoSyncSeconds(connection?.autoSyncSeconds ?? 5);
+    setErrorMsg(null);
+  }, [connection, isOpen]);
+
+  if (!isOpen) return null;
+
+  const hasToken = Boolean(googleUser && getInMemoryGoogleToken());
+
+  const handleGoogleLogin = async () => {
+    setErrorMsg(null);
+    setAuthLoading(true);
+    try {
+      await signInWithGoogleForSheets();
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถเข้าสู่ระบบด้วยบัญชี Google ได้';
+      setErrorMsg(msg);
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGoogleLogout = async () => {
+    setErrorMsg(null);
+    try {
+      await signOutGoogleForSheets();
+    } catch {
+      // ignore sign-out error
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    try {
+      const parsed = parseGoogleSheetInput(sheetInput);
+      await onConnect({
+        sheetId: parsed.sheetId,
+        sheetName: sheetName.trim() || undefined,
+        gid: parsed.gid,
+        autoSyncSeconds,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อ Google Sheet ID ได้'
+      );
+    }
+  };
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="google-sheet-modal-title"
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+              <Sheet className="h-5 w-5" />
+            </div>
+            <div>
+              <h2
+                id="google-sheet-modal-title"
+                className="text-base font-bold text-slate-900 dark:text-white"
+              >
+                เชื่อมต่อฐานข้อมูล Google Sheet ID
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                ดึงข้อมูลจาก Google Sheets และอัปเดตอัตโนมัติเมื่อมีการแก้ไขในชีต
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่าง"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4 p-5 text-xs">
+          {/* Google Account Sign-In Option (for private sheets) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  สิทธิ์การเข้าถึง Google Sheets
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  {hasToken && googleUser
+                    ? `เข้าสู่ระบบแล้ว: ${googleUser.email || googleUser.displayName}`
+                    : 'รองรับทั้งชีตที่เปิดแชร์ลิงก์ ("ทุกคนที่มีลิงก์ดูได้") หรือเข้าสู่ระบบ Google สำหรับชีตส่วนตัว'}
+                </div>
+              </div>
+
+              {hasToken ? (
+                <button
+                  type="button"
+                  onClick={handleGoogleLogout}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  ออกจากระบบ
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={authLoading}
+                  className="gsi-material-button"
+                >
+                  <div className="gsi-material-button-state" />
+                  <div className="gsi-material-button-content-wrapper">
+                    <div className="gsi-material-button-icon">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        style={{ display: 'block' }}
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                        <path fill="none" d="M0 0h48v48H0z" />
+                      </svg>
+                    </div>
+                    <span className="gsi-material-button-contents">
+                      {authLoading ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
+                    </span>
+                  </div>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Google Sheet ID or URL */}
+          <div>
+            <label
+              htmlFor="gsheet-id-input"
+              className="mb-1.5 block font-semibold text-slate-800 dark:text-slate-100"
+            >
+              Google Sheet ID หรือ ลิงก์ Google Sheets <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="gsheet-id-input"
+              type="text"
+              value={sheetInput}
+              onChange={(e) => setSheetInput(e.target.value)}
+              placeholder="เช่น 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms หรือวาง URL เต็ม"
+              required
+              className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              นำรหัสหลัง <code className="font-mono">/d/</code> จาก URL ของ Google Sheets มาวางได้เลย
+            </p>
+          </div>
+
+          {/* Sheet Tab Name (optional or selectable from metadata) */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="gsheet-tab-input"
+                className="mb-1.5 block font-semibold text-slate-800 dark:text-slate-100"
+              >
+                ชื่อแท็บชีต (ถ้ามีหลายแท็บ)
+              </label>
+              {connection?.availableSheets && connection.availableSheets.length > 0 ? (
+                <select
+                  id="gsheet-tab-input"
+                  value={sheetName}
+                  onChange={(e) => setSheetName(e.target.value)}
+                  className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="">แท็บแรกอัตโนมัติ</option>
+                  {connection.availableSheets.map((s) => (
+                    <option key={s.sheetId} value={s.title}>
+                      {s.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="gsheet-tab-input"
+                  type="text"
+                  value={sheetName}
+                  onChange={(e) => setSheetName(e.target.value)}
+                  placeholder="เว้นว่าง = อ่านแท็บแรกอัตโนมัติ"
+                  className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="gsheet-sync-interval"
+                className="mb-1.5 block font-semibold text-slate-800 dark:text-slate-100"
+              >
+                ความถี่อัปเดตข้อมูลอัตโนมัติ
+              </label>
+              <select
+                id="gsheet-sync-interval"
+                value={autoSyncSeconds}
+                onChange={(e) => setAutoSyncSeconds(Number(e.target.value))}
+                className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              >
+                {SYNC_INTERVAL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {connection && (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="truncate">
+                กำลังเชื่อมต่อ Sheet ID: <strong className="font-mono">{connection.sheetId}</strong>
+              </span>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-[11px] text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+              <span className="leading-relaxed">{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div>
+              {connection && (
+                <button
+                  type="button"
+                  onClick={onDisconnect}
+                  disabled={isConnecting}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                  ตัดการเชื่อมต่อ
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="min-h-[38px] rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={isConnecting || !sheetInput.trim()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {isConnecting ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                {isConnecting ? 'กำลังดึงข้อมูล...' : 'เชื่อมต่อและโหลดข้อมูล'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

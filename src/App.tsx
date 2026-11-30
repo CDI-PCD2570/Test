@@ -1,30 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   AlertCircle,
   CheckCircle2,
   Coins,
   Filter,
+  Link2,
   Menu,
   Moon,
-  Radio,
   Receipt,
   RefreshCw,
   RotateCcw,
+  Sheet,
   Sun,
   TrendingUp,
+  Unlink,
   Wallet,
   X,
 } from 'lucide-react';
 import { BudgetCharts } from './components/BudgetCharts';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExecutiveReport } from './components/ExecutiveReport';
+import { GoogleSheetModal } from './components/GoogleSheetModal';
 import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import {
-  ATTACHED_DB_FILE_PATH,
-  ATTACHED_DB_STREAM_PATH,
-  readAttachedFileDatabase,
-} from './lib/attachedFileDb';
+  fetchGoogleSheetSnapshot,
+  initGoogleAuth,
+} from './lib/googleSheets';
 import {
   BudgetCeiling,
   BudgetRecord,
@@ -35,6 +38,7 @@ import {
   FISCAL_YEARS,
   FiscalPeriodFilter,
   FiscalYear,
+  GoogleSheetConnectionInfo,
   ProjectRiskLevel,
   ProjectTrackingStage,
   RecordStatus,
@@ -45,13 +49,11 @@ import {
   formatThaiDateTime,
   matchesQuarterFilter,
 } from './utils/formatters';
-import { buildStarterTemplate2570 } from './utils/starterTemplate';
 
-const STORAGE_STATE_KEY = 'thai_budget_2570_state_v3';
-const STORAGE_ATTACHED_DB_HASH_KEY = 'thai_budget_2570_attached_db_hash';
+const STORAGE_STATE_KEY = 'thai_budget_2570_gsheet_state_v1';
+const STORAGE_SHEET_META_KEY = 'thai_budget_2570_gsheet_meta_v1';
 const STORAGE_THEME_KEY = 'thai_budget_2570_theme';
-const SYNC_CHANNEL_NAME = 'thai_budget_2570_realtime_sync';
-const ATTACHED_DB_POLL_INTERVAL_MS = 1000;
+const SYNC_CHANNEL_NAME = 'thai_budget_2570_gsheet_realtime_sync';
 const CDD_EMBLEM_URL =
   'https://upload.wikimedia.org/wikipedia/commons/f/fb/Emblem_of_the_Community_Development_Department.svg';
 
@@ -107,6 +109,34 @@ function loadPersistedState(): PersistedAppState | null {
   }
 }
 
+function loadSheetConnectionMeta(): GoogleSheetConnectionInfo | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_SHEET_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleSheetConnectionInfo>;
+    if (!parsed || typeof parsed.sheetId !== 'string' || !parsed.sheetId.trim()) {
+      return null;
+    }
+    return {
+      sheetId: parsed.sheetId.trim(),
+      sheetName: typeof parsed.sheetName === 'string' ? parsed.sheetName : undefined,
+      gid: typeof parsed.gid === 'string' ? parsed.gid : undefined,
+      spreadsheetTitle:
+        typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : undefined,
+      availableSheets: Array.isArray(parsed.availableSheets) ? parsed.availableSheets : undefined,
+      autoSyncSeconds:
+        typeof parsed.autoSyncSeconds === 'number' && Number.isFinite(parsed.autoSyncSeconds)
+          ? parsed.autoSyncSeconds
+          : 5,
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
+      lastHash: typeof parsed.lastHash === 'string' ? parsed.lastHash : undefined,
+      connectedMode: parsed.connectedMode === 'api' ? 'api' : 'public-csv',
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface NoticeBanner {
   type: 'success' | 'error' | 'info';
   message: string;
@@ -114,28 +144,32 @@ interface NoticeBanner {
 
 export default function App() {
   const initialState = useMemo(() => {
+    // Purge legacy local-file database keys so previous file database never lingers
     try {
+      localStorage.removeItem('thai_budget_2570_state_v1');
+      localStorage.removeItem('thai_budget_2570_state_v2');
+      localStorage.removeItem('thai_budget_2570_state_v3');
+      localStorage.removeItem('thai_budget_2570_attached_db_hash');
       localStorage.removeItem('thai_budget_2570_sheet_meta');
     } catch {
       // ignore storage errors
     }
 
     const saved = loadPersistedState();
-    if (saved && saved.records.length > 0) {
+    if (saved) {
       return saved;
     }
 
-    const starter = buildStarterTemplate2570('2570');
     return {
       selectedYear: '2570' as FiscalYear,
-      units: saved?.units && saved.units.length > 0 ? saved.units : DEFAULT_UNITS,
-      ceilings: starter.ceilings,
-      records: starter.records,
+      units: DEFAULT_UNITS,
+      ceilings: [] as BudgetCeiling[],
+      records: [] as BudgetRecord[],
       updatedAt: new Date().toISOString(),
     };
   }, []);
 
-  // Theme state (properly wired with @custom-variant dark in index.css)
+  // Theme state
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return localStorage.getItem(STORAGE_THEME_KEY) === 'dark';
@@ -170,10 +204,16 @@ export default function App() {
   const [ceilings, setCeilings] = useState<BudgetCeiling[]>(initialState?.ceilings || []);
   const [records, setRecords] = useState<BudgetRecord[]>(initialState?.records || []);
 
-  // Live Connected S01 Database State
+  // Google Sheet ID Connection State
+  const [sheetConnection, setSheetConnection] = useState<GoogleSheetConnectionInfo | null>(() =>
+    loadSheetConnectionMeta()
+  );
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [sheetModalOpen, setSheetModalOpen] = useState(false);
+  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+
+  // UI & Sync State
   const [logoLoadError, setLogoLoadError] = useState(false);
-  const [isRefreshingAttachedDb, setIsRefreshingAttachedDb] = useState(false);
-  const [attachedDbSyncedAt, setAttachedDbSyncedAt] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [systemRefreshKey, setSystemRefreshKey] = useState(0);
   const [dbSyncVersion, setDbSyncVersion] = useState(0);
@@ -191,24 +231,15 @@ export default function App() {
 
   const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 8)}`);
   const isApplyingExternalSyncRef = useRef(false);
-  const isFetchingAttachedRef = useRef(false);
-  const pendingAttachedSyncRef = useRef<{
-    mode: 'init' | 'poll' | 'manual' | 'reset';
-    forceOverwrite?: boolean;
+  const isFetchingSheetRef = useRef(false);
+  const pendingSheetSyncRef = useRef<{
+    target: GoogleSheetConnectionInfo;
+    mode: 'init' | 'poll' | 'manual';
   } | null>(null);
-  const recordsRef = useRef(records);
-  recordsRef.current = records;
   const unitsRef = useRef(units);
   unitsRef.current = units;
-  const lastAttachedHashRef = useRef<string | null>(
-    (() => {
-      try {
-        return localStorage.getItem(STORAGE_ATTACHED_DB_HASH_KEY);
-      } catch {
-        return null;
-      }
-    })()
-  );
+  const sheetConnectionRef = useRef(sheetConnection);
+  sheetConnectionRef.current = sheetConnection;
 
   const showNotice = useCallback((type: NoticeBanner['type'], message: string) => {
     setNotice({ type, message });
@@ -219,6 +250,27 @@ export default function App() {
     const timer = window.setTimeout(() => setNotice(null), 6000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // Monitor Firebase Google Auth state
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth((user) => {
+      setGoogleUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Persist Google Sheet connection metadata (no secrets/tokens)
+  useEffect(() => {
+    try {
+      if (sheetConnection) {
+        localStorage.setItem(STORAGE_SHEET_META_KEY, JSON.stringify(sheetConnection));
+      } else {
+        localStorage.removeItem(STORAGE_SHEET_META_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [sheetConnection]);
 
   // Real-time localStorage persistence + BroadcastChannel cross-tab sync
   useEffect(() => {
@@ -247,7 +299,7 @@ export default function App() {
         ch.postMessage({
           sender: tabIdRef.current,
           state: payload,
-          dbHash: lastAttachedHashRef.current,
+          sheetConnection: sheetConnectionRef.current,
         });
         ch.close();
       } catch {
@@ -258,15 +310,19 @@ export default function App() {
 
   // Listen for live updates from other browser tabs
   useEffect(() => {
-    const applyIncoming = (incoming: PersistedAppState, incomingHash?: string | null) => {
+    const applyIncoming = (
+      incoming: PersistedAppState,
+      incomingConn?: GoogleSheetConnectionInfo | null
+    ) => {
       isApplyingExternalSyncRef.current = true;
-      if (incomingHash) {
-        lastAttachedHashRef.current = incomingHash;
-      }
       setSelectedYear(incoming.selectedYear);
       setUnits(incoming.units);
       setCeilings(incoming.ceilings);
       setRecords(incoming.records);
+      if (incomingConn !== undefined) {
+        setSheetConnection(incomingConn);
+      }
+      setDbSyncVersion((v) => v + 1);
     };
 
     let ch: BroadcastChannel | null = null;
@@ -278,12 +334,11 @@ export default function App() {
             sender?: string;
             type?: 'db_reset';
             state?: PersistedAppState;
-            dbHash?: string | null;
+            sheetConnection?: GoogleSheetConnectionInfo | null;
           }>
         ) => {
           if (evt.data?.sender === tabIdRef.current) return;
           if (evt.data?.type === 'db_reset') {
-            lastAttachedHashRef.current = evt.data.dbHash ?? null;
             setSidebarOpen(false);
             setActiveView('dashboard');
             setSelectedPeriod('ALL');
@@ -291,7 +346,7 @@ export default function App() {
             setSystemRefreshKey((k) => k + 1);
           }
           if (evt.data?.state) {
-            applyIncoming(evt.data.state, evt.data.dbHash);
+            applyIncoming(evt.data.state, evt.data.sheetConnection);
           }
         };
       } catch {
@@ -300,8 +355,8 @@ export default function App() {
     }
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_ATTACHED_DB_HASH_KEY) {
-        lastAttachedHashRef.current = e.newValue;
+      if (e.key === STORAGE_SHEET_META_KEY) {
+        setSheetConnection(loadSheetConnectionMeta());
       } else if (e.key === STORAGE_STATE_KEY && e.newValue) {
         try {
           const parsed = JSON.parse(e.newValue) as PersistedAppState;
@@ -319,133 +374,105 @@ export default function App() {
     };
   }, []);
 
-  // Always-on connected database sync (/assets/aistudio/S1_c298de46)
-  const syncFromAttachedFileDatabase = useCallback(
-    async (opts: { mode: 'init' | 'poll' | 'manual' | 'reset'; forceOverwrite?: boolean }) => {
-      if (isFetchingAttachedRef.current) {
-        const currentPending = pendingAttachedSyncRef.current;
-        const isIncomingPriority = opts.mode === 'manual' || opts.mode === 'reset';
-        const isPendingPriority =
-          currentPending?.mode === 'manual' || currentPending?.mode === 'reset';
-        if (isIncomingPriority || !isPendingPriority) {
-          pendingAttachedSyncRef.current = opts;
-        }
+  // Sync live data from connected Google Sheet ID
+  const syncFromGoogleSheet = useCallback(
+    async (
+      target: GoogleSheetConnectionInfo,
+      mode: 'init' | 'poll' | 'manual',
+      throwOnError = false
+    ) => {
+      if (isFetchingSheetRef.current) {
+        pendingSheetSyncRef.current = { target, mode };
         return;
       }
 
-      isFetchingAttachedRef.current = true;
-      const showSpinner = opts.mode === 'manual' || opts.mode === 'reset';
-      if (showSpinner) {
-        setIsRefreshingAttachedDb(true);
+      isFetchingSheetRef.current = true;
+      if (mode === 'manual') {
+        setIsSyncingSheet(true);
       }
 
       try {
-        const snapshot = await readAttachedFileDatabase('2570', unitsRef.current);
-        const targetYear = snapshot.fiscalYear;
-        const prevHash = lastAttachedHashRef.current;
+        const snapshot = await fetchGoogleSheetSnapshot(target, unitsRef.current, '2570');
+        const prevHash = target.lastHash;
         const hashChanged = !prevHash || prevHash !== snapshot.hash;
-        const currentYearRecords = recordsRef.current.filter((r) => r.fiscalYear === targetYear);
-        const needsInitialPopulate =
-          currentYearRecords.length === 0 && snapshot.records.length > 0;
-        const shouldApplyRecords =
-          Boolean(opts.forceOverwrite) ||
-          opts.mode === 'reset' ||
-          needsInitialPopulate ||
-          hashChanged;
 
-        setAttachedDbSyncedAt(snapshot.fetchedAt);
+        const nextMeta: GoogleSheetConnectionInfo = {
+          ...target,
+          spreadsheetTitle: snapshot.spreadsheetTitle ?? target.spreadsheetTitle,
+          sheetName: snapshot.sheetName ?? target.sheetName,
+          availableSheets: snapshot.availableSheets ?? target.availableSheets,
+          lastSyncedAt: snapshot.fetchedAt,
+          lastHash: snapshot.hash,
+          connectedMode: snapshot.connectedMode,
+        };
 
-        if (shouldApplyRecords) {
-          lastAttachedHashRef.current = snapshot.hash;
-          try {
-            localStorage.setItem(STORAGE_ATTACHED_DB_HASH_KEY, snapshot.hash);
-          } catch {
-            // ignore storage errors
+        setSheetConnection(nextMeta);
+
+        if (hashChanged || mode === 'manual') {
+          setRecords(snapshot.records);
+          setCeilings(snapshot.ceilings);
+          if (snapshot.records.length > 0) {
+            setSelectedYear(snapshot.fiscalYear);
           }
-
-          if (opts.mode === 'reset' || opts.forceOverwrite) {
-            setRecords(snapshot.records);
-            setCeilings(snapshot.ceilings);
-          } else {
-            setRecords((prev) => [
-              ...snapshot.records,
-              ...prev.filter((r) => r.fiscalYear !== targetYear),
-            ]);
-            setCeilings((prev) => {
-              const otherYears = prev.filter((c) => c.fiscalYear !== targetYear);
-              return [...snapshot.ceilings, ...otherYears];
-            });
-          }
-
-          if (
-            (hashChanged || opts.forceOverwrite || opts.mode === 'reset') &&
-            snapshot.records.length > 0
-          ) {
-            setSelectedYear(targetYear);
-          }
-
           setDbSyncVersion((v) => v + 1);
         }
 
-        if (opts.mode === 'manual') {
+        if (mode === 'manual') {
           showNotice(
             'success',
-            `อัปเดตข้อมูลล่าสุดจากฐานข้อมูล S1 สำเร็จ (${snapshot.records.length} รายการ)`
+            `ซิงค์ข้อมูลจาก Google Sheet ID "${target.sheetId}" สำเร็จ (${snapshot.records.length} รายการ)`
           );
-        } else if (opts.mode === 'poll' && prevHash && hashChanged) {
+        } else if (mode === 'poll' && prevHash && hashChanged) {
           showNotice(
             'info',
-            `ตรวจพบการแก้ไขในฐานข้อมูล S1 และอัปเดตข้อมูลบนหน้าเว็บทันทีเรียบร้อยแล้ว (${snapshot.records.length} รายการ)`
+            `ตรวจพบการแก้ไขใน Google Sheet และอัปเดตข้อมูลบนหน้าเว็บทันทีแล้ว (${snapshot.records.length} รายการ)`
           );
         }
       } catch (err) {
-        if (opts.mode === 'manual') {
-          const msg =
-            err instanceof Error
-              ? err.message
-              : `ไม่สามารถโหลดข้อมูลล่าสุดจาก ${ATTACHED_DB_FILE_PATH} ได้`;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'ไม่สามารถดึงข้อมูลล่าสุดจาก Google Sheet ID ได้';
+        if (throwOnError) {
+          throw err;
+        }
+        if (mode === 'manual') {
           showNotice('error', msg);
         }
       } finally {
-        isFetchingAttachedRef.current = false;
-        if (showSpinner) {
-          setIsRefreshingAttachedDb(false);
+        isFetchingSheetRef.current = false;
+        if (mode === 'manual') {
+          setIsSyncingSheet(false);
         }
-        const pending = pendingAttachedSyncRef.current;
+        const pending = pendingSheetSyncRef.current;
         if (pending) {
-          pendingAttachedSyncRef.current = null;
-          void syncFromAttachedFileDatabase(pending);
+          pendingSheetSyncRef.current = null;
+          void syncFromGoogleSheet(pending.target, pending.mode);
         }
       }
     },
     [showNotice]
   );
 
-  // Real-time SSE stream + 1-second polling + immediate focus/visibility/online refresh
+  // Continuous live polling + immediate focus/visibility/online check when Google Sheet is connected
   useEffect(() => {
-    void syncFromAttachedFileDatabase({ mode: 'init' });
+    if (!sheetConnection) return;
 
-    let eventSource: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      try {
-        eventSource = new EventSource(ATTACHED_DB_STREAM_PATH);
-        eventSource.addEventListener('db-update', () => {
-          void syncFromAttachedFileDatabase({ mode: 'poll' });
-        });
-      } catch {
-        eventSource = null;
-      }
+    void syncFromGoogleSheet(sheetConnection, 'init');
+
+    const intervalSec = sheetConnection.autoSyncSeconds;
+    let timer: number | null = null;
+    if (intervalSec > 0) {
+      timer = window.setInterval(() => {
+        if (document.visibilityState === 'visible' && sheetConnectionRef.current) {
+          void syncFromGoogleSheet(sheetConnectionRef.current, 'poll');
+        }
+      }, intervalSec * 1000);
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void syncFromAttachedFileDatabase({ mode: 'poll' });
-      }
-    }, ATTACHED_DB_POLL_INTERVAL_MS);
-
     const onImmediateCheck = () => {
-      if (document.visibilityState === 'visible') {
-        void syncFromAttachedFileDatabase({ mode: 'poll' });
+      if (document.visibilityState === 'visible' && sheetConnectionRef.current) {
+        void syncFromGoogleSheet(sheetConnectionRef.current, 'poll');
       }
     };
 
@@ -454,15 +481,101 @@ export default function App() {
     window.addEventListener('online', onImmediateCheck);
 
     return () => {
-      if (eventSource) {
-        eventSource.close();
-      }
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onImmediateCheck);
       window.removeEventListener('focus', onImmediateCheck);
       window.removeEventListener('online', onImmediateCheck);
     };
-  }, [syncFromAttachedFileDatabase]);
+  }, [
+    sheetConnection?.sheetId,
+    sheetConnection?.sheetName,
+    sheetConnection?.gid,
+    sheetConnection?.autoSyncSeconds,
+    syncFromGoogleSheet,
+  ]);
+
+  const handleConnectGoogleSheet = async (input: {
+    sheetId: string;
+    sheetName?: string;
+    gid?: string;
+    autoSyncSeconds: number;
+  }) => {
+    const candidate: GoogleSheetConnectionInfo = {
+      sheetId: input.sheetId,
+      sheetName: input.sheetName,
+      gid: input.gid,
+      autoSyncSeconds: input.autoSyncSeconds,
+    };
+
+    setIsSyncingSheet(true);
+    try {
+      await syncFromGoogleSheet(candidate, 'manual', true);
+      setSheetModalOpen(false);
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  };
+
+  const executeDisconnectGoogleSheet = useCallback(() => {
+    try {
+      localStorage.removeItem(STORAGE_SHEET_META_KEY);
+      localStorage.removeItem(STORAGE_STATE_KEY);
+    } catch {
+      // ignore
+    }
+
+    const emptyPayload: PersistedAppState = {
+      selectedYear: '2570',
+      units: DEFAULT_UNITS,
+      ceilings: [],
+      records: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+        ch.postMessage({
+          sender: tabIdRef.current,
+          type: 'db_reset',
+          state: emptyPayload,
+          sheetConnection: null,
+        });
+        ch.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    setSheetConnection(null);
+    setRecords([]);
+    setCeilings([]);
+    setUnits(DEFAULT_UNITS);
+    setSelectedYear('2570');
+    setSelectedPeriod('ALL');
+    setSelectedUnitId('ALL');
+    setSheetModalOpen(false);
+    setSystemRefreshKey((k) => k + 1);
+    setConfirmBusy(false);
+    setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+    showNotice('info', 'ตัดการเชื่อมต่อ Google Sheet ID และล้างข้อมูลบนหน้าจอเรียบร้อยแล้ว');
+  }, [showNotice]);
+
+  const handleDisconnectGoogleSheet = () => {
+    setConfirmDialog({
+      isOpen: true,
+      title: 'ยืนยันการตัดการเชื่อมต่อ Google Sheet?',
+      description:
+        'ระบบจะยกเลิกการเชื่อมต่อกับ Google Sheet ID นี้และล้างข้อมูลที่แสดงบนหน้าจอทั้งหมด',
+      details: sheetConnection
+        ? [`Sheet ID: ${sheetConnection.sheetId}`]
+        : undefined,
+      confirmLabel: 'ตัดการเชื่อมต่อ',
+      cancelLabel: 'ยกเลิก',
+      tone: 'danger',
+      onConfirm: executeDisconnectGoogleSheet,
+    });
+  };
 
   // Filtered Data by Fiscal Year, Period (Quarter), and Unit
   const yearCeilings = useMemo(() => {
@@ -486,7 +599,7 @@ export default function App() {
     });
   }, [records, selectedYear, selectedUnitId, selectedPeriod]);
 
-  // Executive Datasets (across all 7 units for comparative reporting)
+  // Executive Datasets
   const yearCeilingsAllUnits = useMemo(
     () => ceilings.filter((c) => c.fiscalYear === selectedYear),
     [ceilings, selectedYear]
@@ -509,7 +622,7 @@ export default function App() {
     return FISCAL_PERIODS.find((p) => p.value === selectedPeriod)?.label || selectedPeriod;
   }, [selectedPeriod, selectedYear]);
 
-  // Budget Totals matching the 3 KPI Cards + Ceiling Bar
+  // Budget Totals
   const summary = useMemo(() => {
     const baseCeiling = yearCeilings.reduce((s, c) => s + c.allocatedAmount, 0);
     const activeRecords = filteredRecords.filter((r) => r.status !== 'ชะลอ/ยกเลิก');
@@ -581,7 +694,7 @@ export default function App() {
         };
       })
     );
-    showNotice('success', 'อัปเดตสถานะการติดตามโครงการเรียบร้อยแล้ว');
+    showNotice('success', 'อัปเดตสถานะการติดตามโครงการบนหน้าจอเรียบร้อยแล้ว');
   };
 
   const handleDeleteRecord = (rec: BudgetRecord) => {
@@ -600,83 +713,31 @@ export default function App() {
     });
   };
 
-  const executeFullReset = useCallback(
-    (noticeMessage: string) => {
-      try {
-        localStorage.removeItem('thai_budget_2570_sheet_meta');
-        localStorage.removeItem(STORAGE_ATTACHED_DB_HASH_KEY);
-        localStorage.removeItem('thai_budget_2570_state_v1');
-        localStorage.removeItem('thai_budget_2570_state_v2');
-      } catch {
-        // ignore storage errors
-      }
-
-      const starter = buildStarterTemplate2570('2570');
-      const resetPayload: PersistedAppState = {
-        selectedYear: '2570',
-        units: DEFAULT_UNITS,
-        ceilings: starter.ceilings,
-        records: starter.records,
-        updatedAt: new Date().toISOString(),
-      };
-
-      try {
-        localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(resetPayload));
-      } catch {
-        // ignore storage quota errors
-      }
-
-      if (typeof BroadcastChannel !== 'undefined') {
-        try {
-          const ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
-          ch.postMessage({
-            sender: tabIdRef.current,
-            type: 'db_reset',
-            state: resetPayload,
-            dbHash: null,
-          });
-          ch.close();
-        } catch {
-          // ignore BroadcastChannel errors
-        }
-      }
-
-      lastAttachedHashRef.current = null;
-      isApplyingExternalSyncRef.current = false;
-      setUnits(DEFAULT_UNITS);
-      setCeilings(starter.ceilings);
-      setRecords(starter.records);
-      setSelectedYear('2570');
-      setActiveView('dashboard');
-      setSidebarOpen(false);
-      setSelectedPeriod('ALL');
-      setSelectedUnitId('ALL');
-      setSystemRefreshKey((k) => k + 1);
-      setConfirmBusy(false);
-      setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
-      void syncFromAttachedFileDatabase({ mode: 'reset', forceOverwrite: true });
-      showNotice('success', noticeMessage);
-    },
-    [showNotice, syncFromAttachedFileDatabase]
-  );
-
   const handleResetAllData = () => {
     setConfirmDialog({
       isOpen: true,
-      title: 'ยืนยันรีเซ็ตข้อมูลทั้งหมด?',
-      description:
-        'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ใหม่ทั้งหมด',
+      title: 'ยืนยันรีเซ็ตข้อมูลและซิงค์ใหม่?',
+      description: sheetConnection
+        ? 'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจาก Google Sheet ID ใหม่ทั้งหมด'
+        : 'ตัวกรองและข้อมูลทั้งหมดในเครื่องจะถูกล้าง',
       details: [
         `รายการปัจจุบันในระบบ: ${records.length} รายการ`,
-        'ล้างแคชในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ทันที',
-        'รีเซ็ตมุมมองกลับเป็นค่าเริ่มต้น (ปีงบประมาณ พ.ศ. 2570)',
+        sheetConnection
+          ? `ซิงค์ใหม่จาก Sheet ID: ${sheetConnection.sheetId}`
+          : 'ยังไม่ได้เชื่อมต่อ Google Sheet ID',
       ],
-      confirmLabel: 'ยืนยันรีเซ็ตทั้งหมด',
+      confirmLabel: 'ยืนยันรีเซ็ต',
       cancelLabel: 'ยกเลิก',
       tone: 'danger',
       onConfirm: () => {
-        setConfirmBusy(true);
-        executeFullReset('รีเซ็ตข้อมูลและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 เรียบร้อยแล้ว');
+        setSelectedPeriod('ALL');
+        setSelectedUnitId('ALL');
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        if (sheetConnection) {
+          void syncFromGoogleSheet({ ...sheetConnection, lastHash: undefined }, 'manual');
+        } else {
+          executeDisconnectGoogleSheet();
+        }
       },
     });
   };
@@ -735,8 +796,8 @@ export default function App() {
         activeView={activeView}
         selectedYear={selectedYear}
         filteredCount={filteredRecords.length}
-        attachedDbSyncedAt={attachedDbSyncedAt}
-        isRefreshingDb={isRefreshingAttachedDb}
+        sheetConnection={sheetConnection}
+        isSyncingSheet={isSyncingSheet}
         isDark={isDark}
         logoUrl={CDD_EMBLEM_URL}
         logoLoadError={logoLoadError}
@@ -744,13 +805,18 @@ export default function App() {
         onClose={() => setSidebarOpen(false)}
         onSelectView={(view) => setActiveView(view)}
         onSelectYear={(year) => setSelectedYear(year)}
-        onRefreshAttachedDb={() => {
-          void syncFromAttachedFileDatabase({ mode: 'manual', forceOverwrite: true });
+        onOpenSheetModal={() => setSheetModalOpen(true)}
+        onSyncSheetNow={() => {
+          if (sheetConnection) {
+            void syncFromGoogleSheet(sheetConnection, 'manual');
+          } else {
+            setSheetModalOpen(true);
+          }
         }}
         onToggleTheme={() => setIsDark((d) => !d)}
       />
 
-      {/* Sticky Compact Top Header with Left Off-Canvas Trigger */}
+      {/* Sticky Compact Top Header */}
       <header className="print-header sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs dark:border-slate-800 dark:bg-slate-900/95">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
@@ -800,6 +866,15 @@ export default function App() {
           <div className="no-print flex shrink-0 items-center gap-2">
             <button
               type="button"
+              onClick={() => setSheetModalOpen(true)}
+              className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap shrink-0 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/60"
+            >
+              <Sheet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>{sheetConnection ? 'ตั้งค่า Sheet ID' : 'เชื่อมต่อ Google Sheet ID'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsDark((d) => !d)}
               className="inline-flex h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
               aria-label={isDark ? 'สลับเป็นโหมดสว่าง' : 'สลับเป็นโหมดมืด'}
@@ -813,33 +888,79 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main key={systemRefreshKey} className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6">
-        {/* Always-On Connected S1 Database Strip */}
-        <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-            <span>
-              เชื่อมต่อฐานข้อมูล <strong>S1</strong> ตลอดเวลา · อัปเดตอัตโนมัติเมื่อข้อมูลเปลี่ยน
-              {attachedDbSyncedAt
-                ? ` · ตรวจสอบล่าสุด: ${formatThaiDateTime(attachedDbSyncedAt)}`
-                : ''}
-            </span>
-          </div>
+      <main
+        key={systemRefreshKey}
+        className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6"
+      >
+        {/* Google Sheet ID Connection Strip */}
+        {sheetConnection ? (
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/75 px-4 py-2.5 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Sheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="min-w-0">
+                เชื่อมต่อ Google Sheet ID:{' '}
+                <strong className="font-mono">{sheetConnection.sheetId}</strong>
+                {sheetConnection.spreadsheetTitle
+                  ? ` (${sheetConnection.spreadsheetTitle})`
+                  : ''}
+                {sheetConnection.sheetName ? ` · แท็บ "${sheetConnection.sheetName}"` : ''}
+                {sheetConnection.autoSyncSeconds > 0
+                  ? ` · อัปเดตอัตโนมัติทุก ${sheetConnection.autoSyncSeconds} วินาที`
+                  : ' · ซิงค์ด้วยตนเอง'}
+                {sheetConnection.lastSyncedAt
+                  ? ` · ซิงค์ล่าสุด: ${formatThaiDateTime(sheetConnection.lastSyncedAt)}`
+                  : ''}
+              </span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void syncFromGoogleSheet(sheetConnection, 'manual');
+                }}
+                disabled={isSyncingSheet}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:bg-slate-800 dark:text-emerald-200"
+              >
+                <RefreshCw className={`h-3 w-3 ${isSyncingSheet ? 'animate-spin' : ''}`} />
+                ซิงค์ทันที
+              </button>
+              <button
+                type="button"
+                onClick={() => setSheetModalOpen(true)}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <Link2 className="h-3 w-3" />
+                เปลี่ยน Sheet ID
+              </button>
+              <button
+                type="button"
+                onClick={handleDisconnectGoogleSheet}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:bg-slate-800 dark:text-rose-300"
+              >
+                <Unlink className="h-3 w-3" />
+                ตัดการเชื่อมต่อ
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Sheet className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                ยังไม่ได้เชื่อมต่อฐานข้อมูล Google Sheet — กรุณาระบุ <strong>Google Sheet ID</strong> เพื่อดึงข้อมูลและอัปเดตทันที
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => {
-                void syncFromAttachedFileDatabase({ mode: 'manual', forceOverwrite: true });
-              }}
-              disabled={isRefreshingAttachedDb}
-              className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:bg-slate-800 dark:text-blue-200"
+              onClick={() => setSheetModalOpen(true)}
+              className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
             >
-              <RefreshCw className={`h-3 w-3 ${isRefreshingAttachedDb ? 'animate-spin' : ''}`} />
-              อัปเดตทันที
+              <Link2 className="h-3.5 w-3.5" />
+              เชื่อมต่อ Google Sheet ID
             </button>
           </div>
-        </div>
+        )}
 
         {/* Notification Banner */}
         {notice && (
@@ -923,7 +1044,7 @@ export default function App() {
                 onClick={handleResetAllData}
                 disabled={records.length === 0 && ceilings.length === 0}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
-                title="ล้างค่าที่ปรับแก้ในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ใหม่"
+                title="ล้างค่าที่ปรับแก้ในเครื่องและซิงค์ข้อมูลล่าสุดจาก Google Sheet ใหม่"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 รีเซ็ตข้อมูลทั้งหมด
@@ -1033,9 +1154,7 @@ export default function App() {
             onUpdateProjectTracking={handleUpdateProjectTracking}
             onToggleCompleted={handleToggleRecordCompleted}
             onDelete={handleDeleteRecord}
-            onLoadStarterTemplate={() => {
-              void syncFromAttachedFileDatabase({ mode: 'manual', forceOverwrite: true });
-            }}
+            onLoadStarterTemplate={() => setSheetModalOpen(true)}
           />
         )}
       </main>
@@ -1046,6 +1165,17 @@ export default function App() {
           © 2026 สถาบันการพัฒนาชุมชน กลุ่มงานประสานแผนและยุทธศาสตร์ - All Rights Reserved.
         </div>
       </footer>
+
+      {/* Google Sheet ID Connection Modal */}
+      <GoogleSheetModal
+        isOpen={sheetModalOpen}
+        connection={sheetConnection}
+        googleUser={googleUser}
+        isConnecting={isSyncingSheet}
+        onClose={() => setSheetModalOpen(false)}
+        onConnect={handleConnectGoogleSheet}
+        onDisconnect={handleDisconnectGoogleSheet}
+      />
 
       {/* Explicit Confirmation Dialog */}
       <ConfirmDialog

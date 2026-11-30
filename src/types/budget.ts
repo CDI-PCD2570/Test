@@ -470,6 +470,18 @@ export interface BudgetRecord {
   executiveNote?: string; // ข้อสั่งการ / ปัญหาอุปสรรคสำหรับผู้บริหาร
 }
 
+export interface GoogleSheetConnectionInfo {
+  sheetId: string;
+  sheetName?: string;
+  gid?: string;
+  spreadsheetTitle?: string;
+  availableSheets?: Array<{ sheetId: number; title: string }>;
+  autoSyncSeconds: number; // 0 = manual only, 5 | 10 | 30 | 60
+  lastSyncedAt?: string;
+  lastHash?: string;
+  connectedMode?: 'public-csv' | 'api';
+}
+
 export interface ConfirmDialogState {
   isOpen: boolean;
   title: string;
