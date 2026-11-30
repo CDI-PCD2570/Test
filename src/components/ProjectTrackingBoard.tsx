@@ -9,14 +9,12 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
-  FileSpreadsheet,
   FileText,
   FolderOpen,
   Layers,
   MapPin,
   Search,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -54,8 +52,6 @@ interface ProjectTrackingBoardProps {
   ) => void;
   onToggleCompleted: (record: BudgetRecord) => void;
   onDelete: (record: BudgetRecord) => void;
-  onOpenImportModal: () => void;
-  onOpenSheetsModal: () => void;
   onLoadStarterTemplate: () => void;
 }
 
@@ -155,8 +151,6 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
   onUpdateProjectTracking,
   onToggleCompleted,
   onDelete,
-  onOpenImportModal,
-  onOpenSheetsModal,
   onLoadStarterTemplate,
 }) => {
   const [groupBy, setGroupBy] = useState<TrackingGroupBy>('stage');
@@ -535,7 +529,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
           </h3>
           <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600 dark:text-slate-300">
             {records.length === 0
-              ? 'สามารถนำเข้าข้อมูลจากไฟล์ (CSV, Excel, Word, PDF, JSON) หรือเชื่อม Google Sheet ID แบบ Real-time ได้ทันที'
+              ? 'สามารถกดปุ่มด้านล่างเพื่อโหลดข้อมูลล่าสุดจากฐานข้อมูลที่เชื่อมต่ออยู่ได้ทันที'
               : 'ลองล้างคำค้นหาหรือเลือกดูทุกหมวดหมู่'}
           </p>
 
@@ -543,26 +537,10 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={onOpenSheetsModal}
+                onClick={onLoadStarterTemplate}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
               >
-                <FileSpreadsheet className="h-4 w-4" />
-                เชื่อม Google Sheet ID (Real-time)
-              </button>
-              <button
-                type="button"
-                onClick={onOpenImportModal}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <Upload className="h-4 w-4" />
-                นำเข้าไฟล์ (ทุกประเภท)
-              </button>
-              <button
-                type="button"
-                onClick={onLoadStarterTemplate}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              >
-                โหลดชุดข้อมูลตัวอย่าง พ.ศ. {fiscalYear}
+                โหลดข้อมูลล่าสุดจากฐานข้อมูล (พ.ศ. {fiscalYear})
               </button>
             </div>
           ) : (
@@ -828,6 +806,12 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
                                           executiveNote: noteVal.trim(),
                                         });
                                       }
+                                      setNoteDrafts((prev) => {
+                                        if (!(rec.id in prev)) return prev;
+                                        const next = { ...prev };
+                                        delete next[rec.id];
+                                        return next;
+                                      });
                                     }}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter') {

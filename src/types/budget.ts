@@ -454,20 +454,6 @@ export interface BudgetRecord {
   executiveNote?: string; // ข้อสั่งการ / ปัญหาอุปสรรคสำหรับผู้บริหาร
 }
 
-export interface SheetConnectionInfo {
-  spreadsheetId: string;
-  gid?: string;
-  tabName?: string;
-  spreadsheetTitle: string;
-  spreadsheetUrl: string;
-  sheetNames: string[];
-  appsScriptUrl?: string;
-  autoSyncEnabled: boolean;
-  pollIntervalSec: number;
-  lastSyncedAt: string | null;
-  lastRemoteHash?: string;
-}
-
 export interface ConfirmDialogState {
   isOpen: boolean;
   title: string;

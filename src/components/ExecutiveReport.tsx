@@ -1674,6 +1674,12 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                                         executiveNote: noteVal.trim(),
                                       });
                                     }
+                                    setNoteDrafts((prev) => {
+                                      if (!(rec.id in prev)) return prev;
+                                      const next = { ...prev };
+                                      delete next[rec.id];
+                                      return next;
+                                    });
                                   }}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter') {
@@ -1722,7 +1728,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
           </h3>
           {yearRecords.length === 0 && overallTotals.totalAllocatedWithCentral <= 0 ? (
             <p className="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              ยังไม่มีข้อมูลแผนงานหรือรายการเบิกจ่ายในปีงบประมาณ พ.ศ. {fiscalYear} ระบบจะประมวลผลข้อสังเกตและตัวชี้วัดผู้บริหารให้อัตโนมัติทันทีเมื่อมีการบันทึกข้อมูลหรืออ่านข้อมูลจาก Google Sheets
+              ยังไม่มีข้อมูลแผนงานหรือรายการเบิกจ่ายในปีงบประมาณ พ.ศ. {fiscalYear} ระบบจะประมวลผลข้อสังเกตและตัวชี้วัดผู้บริหารให้อัตโนมัติทันทีเมื่อมีการอัปเดตข้อมูลจากฐานข้อมูลที่เชื่อมต่อ
             </p>
           ) : (
             <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
@@ -2064,6 +2070,12 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
                                 executiveNote: noteVal.trim(),
                               });
                             }
+                            setNoteDrafts((prev) => {
+                              if (!(rec.id in prev)) return prev;
+                              const next = { ...prev };
+                              delete next[rec.id];
+                              return next;
+                            });
                           }}
                           placeholder="บันทึกข้อสั่งการหรือแนวทางติดตามเพิ่มเติม..."
                           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-400"

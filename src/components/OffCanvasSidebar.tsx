@@ -4,18 +4,14 @@ import {
   Calendar,
   ChevronRight,
   ClipboardList,
-  FileSpreadsheet,
   Moon,
   Radio,
   RefreshCw,
   Sun,
   TrendingUp,
-  Unlink,
-  Upload,
-  UploadCloud,
   X,
 } from 'lucide-react';
-import { FISCAL_YEARS, FiscalYear, SheetConnectionInfo } from '../types/budget';
+import { FISCAL_YEARS, FiscalYear } from '../types/budget';
 import { formatThaiDateTime } from '../utils/formatters';
 
 interface OffCanvasSidebarProps {
@@ -23,10 +19,8 @@ interface OffCanvasSidebarProps {
   activeView: 'dashboard' | 'tracking';
   selectedYear: FiscalYear;
   filteredCount: number;
-  connection: SheetConnectionInfo | null;
-  attachedDbSyncedAt?: string | null;
-  hasUnsyncedChanges: boolean;
-  isSyncing: boolean;
+  attachedDbSyncedAt: string | null;
+  isRefreshingDb: boolean;
   isDark: boolean;
   logoUrl: string;
   logoLoadError: boolean;
@@ -34,12 +28,7 @@ interface OffCanvasSidebarProps {
   onClose: () => void;
   onSelectView: (view: 'dashboard' | 'tracking') => void;
   onSelectYear: (year: FiscalYear) => void;
-  onOpenImportModal: () => void;
-  onOpenSheetsModal: () => void;
-  onPullFromSheets: () => void;
-  onPushToSheets: () => void;
-  onDisconnectSheet: () => void;
-  onRefreshAttachedDb?: () => void;
+  onRefreshAttachedDb: () => void;
   onToggleTheme: () => void;
 }
 
@@ -48,10 +37,8 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   activeView,
   selectedYear,
   filteredCount,
-  connection,
   attachedDbSyncedAt,
-  hasUnsyncedChanges,
-  isSyncing,
+  isRefreshingDb,
   isDark,
   logoUrl,
   logoLoadError,
@@ -59,11 +46,6 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   onClose,
   onSelectView,
   onSelectYear,
-  onOpenImportModal,
-  onOpenSheetsModal,
-  onPullFromSheets,
-  onPushToSheets,
-  onDisconnectSheet,
   onRefreshAttachedDb,
   onToggleTheme,
 }) => {
@@ -216,121 +198,32 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
 
           <div className="border-t border-slate-100 dark:border-slate-800/80" />
 
-          {/* Group 2: Data Sources */}
+          {/* Group 2: Connected Database */}
           <div>
             <div className="px-2.5 pb-1.5 text-[10px] font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
-              ข้อมูลและแหล่งซิงค์
+              ฐานข้อมูลที่เชื่อมต่อ
             </div>
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenImportModal();
-                }}
-                className="flex min-h-[40px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100/80 dark:text-slate-200 dark:hover:bg-slate-800/70"
-              >
-                <Upload className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
-                <span>นำเข้าไฟล์ (ทุกประเภท)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenSheetsModal();
-                }}
-                className={`flex min-h-[42px] w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-xs transition-colors ${
-                  connection
-                    ? 'border-emerald-200 bg-emerald-50/50 text-emerald-900 hover:bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200'
-                    : 'border-slate-200/80 bg-slate-50/50 text-slate-800 hover:bg-slate-100/80 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {connection ? (
-                  <Radio className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                ) : (
-                  <FileSpreadsheet className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">
-                    {connection
-                      ? connection.spreadsheetTitle
-                      : 'เชื่อม Google Sheet ID (Real-time)'}
+            <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span className="truncate">ฐานข้อมูลหลัก S01</span>
                   </div>
-                  <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                    {connection
-                      ? `${
-                          connection.autoSyncEnabled
-                            ? `ซิงค์ทุก ${connection.pollIntervalSec} วินาที`
-                            : 'โหมดซิงค์ด้วยตนเอง'
-                        } · ${formatThaiDateTime(connection.lastSyncedAt)}`
-                      : 'เชื่อมตรงด้วย Sheet ID ไม่ต้อง Login'}
+                  <div className="mt-0.5 text-[10px] text-blue-700/80 dark:text-blue-300/80">
+                    อัปเดตอัตโนมัติทันที · {formatThaiDateTime(attachedDbSyncedAt)}
                   </div>
                 </div>
-              </button>
-
-              {!connection && onRefreshAttachedDb && (
-                <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 font-semibold">
-                        <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                        <span className="truncate">ฐานข้อมูลไฟล์ S01</span>
-                      </div>
-                      <div className="mt-0.5 text-[10px] text-blue-700/80 dark:text-blue-300/80">
-                        เชื่อมต่ออัปเดตทันที · {formatThaiDateTime(attachedDbSyncedAt ?? null)}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={onRefreshAttachedDb}
-                      disabled={isSyncing}
-                      className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:bg-slate-800 dark:text-blue-300"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                      อัปเดต
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {connection && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onPullFromSheets}
-                      disabled={isSyncing}
-                      className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                      ซิงค์ทันที
-                    </button>
-                    {connection.appsScriptUrl && (
-                      <button
-                        type="button"
-                        onClick={onPushToSheets}
-                        disabled={isSyncing}
-                        className="inline-flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                      >
-                        <UploadCloud className="h-3 w-3" />
-                        {hasUnsyncedChanges ? 'ส่งขึ้น*' : 'ส่งขึ้น Sheet'}
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onDisconnectSheet();
-                    }}
-                    className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70"
-                  >
-                    <Unlink className="h-3.5 w-3.5" />
-                    ยกเลิกเชื่อม Google Sheet
-                  </button>
-                </div>
-              )}
+                <button
+                  type="button"
+                  onClick={onRefreshAttachedDb}
+                  disabled={isRefreshingDb}
+                  className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-blue-300 bg-white px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50 dark:border-blue-800 dark:bg-slate-800 dark:text-blue-300"
+                >
+                  <RefreshCw className={`h-3 w-3 ${isRefreshingDb ? 'animate-spin' : ''}`} />
+                  อัปเดต
+                </button>
+              </div>
             </div>
           </div>
 
@@ -387,17 +280,10 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
 
         {/* Minimal Status Footer */}
         <div className="border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
-          {connection ? (
-            <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
-              <Radio className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">เชื่อมต่อ Real-Time อยู่</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
-              <Radio className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">เชื่อมต่อฐานข้อมูลไฟล์ S01 ตลอดเวลา</span>
-            </div>
-          )}
+          <div className="flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
+            <Radio className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">เชื่อมต่อฐานข้อมูล S01 ตลอดเวลา</span>
+          </div>
         </div>
       </aside>
     </>
