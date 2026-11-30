@@ -137,7 +137,7 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
                 เชื่อมต่อฐานข้อมูล Google Sheet ID
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                ดึงข้อมูลจาก Google Sheets และอัปเดตอัตโนมัติเมื่อมีการแก้ไขในชีต
+                วาง Google Sheet ID หรือ URL ของ Google Sheets เพื่อซิงค์ข้อมูลอัตโนมัติ
               </p>
             </div>
           </div>
@@ -152,74 +152,7 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 p-5 text-xs">
-          {/* Google Account Sign-In Option (for private sheets) */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  สิทธิ์การเข้าถึง Google Sheets
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                  {hasToken && googleUser
-                    ? `เข้าสู่ระบบแล้ว: ${googleUser.email || googleUser.displayName}`
-                    : 'รองรับทั้งชีตที่เปิดแชร์ลิงก์ ("ทุกคนที่มีลิงก์ดูได้") หรือเข้าสู่ระบบ Google สำหรับชีตส่วนตัว'}
-                </div>
-              </div>
-
-              {hasToken ? (
-                <button
-                  type="button"
-                  onClick={handleGoogleLogout}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  ออกจากระบบ
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleGoogleLogin}
-                  disabled={authLoading}
-                  className="gsi-material-button"
-                >
-                  <div className="gsi-material-button-state" />
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg
-                        version="1.1"
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 48 48"
-                        style={{ display: 'block' }}
-                      >
-                        <path
-                          fill="#EA4335"
-                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                        />
-                        <path
-                          fill="#4285F4"
-                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                        />
-                        <path fill="none" d="M0 0h48v48H0z" />
-                      </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">
-                      {authLoading ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
-                    </span>
-                  </div>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Google Sheet ID or URL */}
+          {/* Primary Input: Google Sheet ID or URL */}
           <div>
             <label
               htmlFor="gsheet-id-input"
@@ -237,11 +170,11 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
               className="min-h-[40px] w-full rounded-xl border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              นำรหัสหลัง <code className="font-mono">/d/</code> จาก URL ของ Google Sheets มาวางได้เลย
+              รองรับทั้งรหัส Sheet ID (หลัง <code className="font-mono">/d/</code>), ลิงก์แชร์ปกติ หรือลิงก์เผยแพร่บนเว็บ (<code className="font-mono">/d/e/...</code>)
             </p>
           </div>
 
-          {/* Sheet Tab Name (optional or selectable from metadata) */}
+          {/* Sheet Tab Name & Sync Frequency */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label
@@ -295,6 +228,80 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          {/* Quick Share Guide */}
+          <div className="rounded-xl border border-blue-200/80 bg-blue-50/60 px-3.5 py-2.5 text-[11px] leading-relaxed text-blue-950 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+            <strong>วิธีตั้งค่า Google Sheet ให้เชื่อมต่อได้ทันที:</strong> ในไฟล์ Google Sheets กดปุ่ม{' '}
+            <strong>แชร์ (Share)</strong> → เปลี่ยนการเข้าถึงเป็น{' '}
+            <strong>"ทุกคนที่มีลิงก์" (Anyone with the link)</strong> → สิทธิ์ <strong>ผู้มีสิทธิ์อ่าน</strong> แล้วกดเชื่อมต่อได้เลย
+          </div>
+
+          {/* Optional Google Account Sign-In (for private sheets) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  ชีตส่วนตัว (ไม่เปิดแชร์ลิงก์)
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  {hasToken && googleUser
+                    ? `เข้าสู่ระบบแล้ว: ${googleUser.email || googleUser.displayName}`
+                    : 'เข้าสู่ระบบ Google เพิ่มเติมเฉพาะกรณีชีตจำกัดสิทธิ์เฉพาะบัญชี'}
+                </div>
+              </div>
+
+              {hasToken ? (
+                <button
+                  type="button"
+                  onClick={handleGoogleLogout}
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  ออกจากระบบ
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={authLoading}
+                  className="gsi-material-button"
+                >
+                  <div className="gsi-material-button-state" />
+                  <div className="gsi-material-button-content-wrapper">
+                    <div className="gsi-material-button-icon">
+                      <svg
+                        version="1.1"
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 48 48"
+                        style={{ display: 'block' }}
+                      >
+                        <path
+                          fill="#EA4335"
+                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                        />
+                        <path
+                          fill="#4285F4"
+                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                        />
+                        <path fill="none" d="M0 0h48v48H0z" />
+                      </svg>
+                    </div>
+                    <span className="gsi-material-button-contents">
+                      {authLoading ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
+                    </span>
+                  </div>
+                </button>
+              )}
             </div>
           </div>
 

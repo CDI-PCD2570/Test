@@ -374,6 +374,8 @@ export default function App() {
     };
   }, []);
 
+  const lastManualConnectKeyRef = useRef<string | null>(null);
+
   // Sync live data from connected Google Sheet ID
   const syncFromGoogleSheet = useCallback(
     async (
@@ -406,6 +408,7 @@ export default function App() {
           connectedMode: snapshot.connectedMode,
         };
 
+        sheetConnectionRef.current = nextMeta;
         setSheetConnection(nextMeta);
 
         if (hashChanged || mode === 'manual') {
@@ -418,10 +421,17 @@ export default function App() {
         }
 
         if (mode === 'manual') {
-          showNotice(
-            'success',
-            `ซิงค์ข้อมูลจาก Google Sheet ID "${target.sheetId}" สำเร็จ (${snapshot.records.length} รายการ)`
-          );
+          if (snapshot.records.length === 0) {
+            showNotice(
+              'info',
+              `เชื่อมต่อ Google Sheet ID "${target.sheetId}" แล้ว แต่ยังไม่พบแถวข้อมูลโครงการในแท็บที่เลือก`
+            );
+          } else {
+            showNotice(
+              'success',
+              `ซิงค์ข้อมูลจาก Google Sheet ID "${target.sheetId}" สำเร็จ (${snapshot.records.length} รายการ)`
+            );
+          }
         } else if (mode === 'poll' && prevHash && hashChanged) {
           showNotice(
             'info',
@@ -458,7 +468,12 @@ export default function App() {
   useEffect(() => {
     if (!sheetConnection) return;
 
-    void syncFromGoogleSheet(sheetConnection, 'init');
+    const connKey = `${sheetConnection.sheetId}|${sheetConnection.sheetName || ''}|${sheetConnection.gid || ''}`;
+    if (lastManualConnectKeyRef.current === connKey) {
+      lastManualConnectKeyRef.current = null;
+    } else {
+      void syncFromGoogleSheet(sheetConnection, 'init');
+    }
 
     const intervalSec = sheetConnection.autoSyncSeconds;
     let timer: number | null = null;
@@ -510,6 +525,8 @@ export default function App() {
     setIsSyncingSheet(true);
     try {
       await syncFromGoogleSheet(candidate, 'manual', true);
+      const updated = sheetConnectionRef.current;
+      lastManualConnectKeyRef.current = `${updated?.sheetId || candidate.sheetId}|${updated?.sheetName || ''}|${updated?.gid || ''}`;
       setSheetModalOpen(false);
     } finally {
       setIsSyncingSheet(false);

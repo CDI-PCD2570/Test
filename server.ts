@@ -5,7 +5,7 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 
 const PORT = Number(process.env.PORT || 3000);
-const SHEET_ID_PATTERN = /^[a-zA-Z0-9_-]{10,140}$/;
+const SHEET_ID_PATTERN = /^(?:e\/)?[a-zA-Z0-9_-]{10,160}$/;
 
 function setNoCacheHeaders(res: Response) {
   res.setHeader(
@@ -23,7 +23,7 @@ function sha256(content: string): string {
 
 function isHtmlAuthWall(text: string, contentType: string): boolean {
   const ct = contentType.toLowerCase();
-  const sample = text.slice(0, 600).trim().toLowerCase();
+  const sample = text.slice(0, 800).trim().toLowerCase();
   return (
     ct.includes('text/html') ||
     sample.startsWith('<!doctype html') ||
@@ -40,25 +40,34 @@ async function fetchPublicGoogleSheetCsv(
   const ts = Date.now();
   const urls: string[] = [];
 
-  if (sheetName && sheetName.trim()) {
+  if (sheetId.startsWith('e/')) {
+    const pubPath = `https://docs.google.com/spreadsheets/d/${sheetId}/pub?output=csv`;
+    if (gid && gid.trim()) {
+      urls.push(`${pubPath}&gid=${encodeURIComponent(gid.trim())}&single=true&_t=${ts}`);
+    }
+    urls.push(`${pubPath}&_t=${ts}`);
+  } else {
+    const encodedId = encodeURIComponent(sheetId);
+    if (sheetName && sheetName.trim()) {
+      urls.push(
+        `https://docs.google.com/spreadsheets/d/${encodedId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName.trim())}&_t=${ts}`
+      );
+    }
+    if (gid && gid.trim()) {
+      urls.push(
+        `https://docs.google.com/spreadsheets/d/${encodedId}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
+      );
+      urls.push(
+        `https://docs.google.com/spreadsheets/d/${encodedId}/export?format=csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
+      );
+    }
     urls.push(
-      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName.trim())}&_t=${ts}`
+      `https://docs.google.com/spreadsheets/d/${encodedId}/gviz/tq?tqx=out:csv&_t=${ts}`
+    );
+    urls.push(
+      `https://docs.google.com/spreadsheets/d/${encodedId}/export?format=csv&_t=${ts}`
     );
   }
-  if (gid && gid.trim()) {
-    urls.push(
-      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
-    );
-    urls.push(
-      `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid.trim())}&_t=${ts}`
-    );
-  }
-  urls.push(
-    `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/gviz/tq?tqx=out:csv&_t=${ts}`
-  );
-  urls.push(
-    `https://docs.google.com/spreadsheets/d/${encodeURIComponent(sheetId)}/export?format=csv&_t=${ts}`
-  );
 
   let sawAuthWall = false;
   let lastErrorStatus = 0;
@@ -69,6 +78,9 @@ async function fetchPublicGoogleSheetCsv(
         method: 'GET',
         redirect: 'follow',
         headers: {
+          Accept: 'text/csv,text/plain,*/*',
+          'User-Agent':
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
           'Cache-Control': 'no-cache, no-store, must-revalidate',
           Pragma: 'no-cache',
         },
@@ -94,7 +106,7 @@ async function fetchPublicGoogleSheetCsv(
   if (sawAuthWall) {
     throw Object.assign(
       new Error(
-        'ไม่สามารถเข้าถึง Google Sheet นี้ได้ เนื่องจากไม่ได้เปิดแชร์สาธารณะ กรุณาเปิดแชร์แบบ "ทุกคนที่มีลิงก์ดูได้" หรือเข้าสู่ระบบด้วยบัญชี Google'
+        'ไม่สามารถเข้าถึง Google Sheet นี้ได้ กรุณาตั้งค่าแชร์ไฟล์เป็น "ทุกคนที่มีลิงก์" (ผู้มีสิทธิ์อ่าน) แล้วลองเชื่อมต่ออีกครั้ง'
       ),
       { statusCode: 401 }
     );
@@ -102,7 +114,7 @@ async function fetchPublicGoogleSheetCsv(
 
   throw Object.assign(
     new Error(
-      `ไม่พบข้อมูลจาก Google Sheet ID นี้ หรือชีตไม่มีสิทธิ์เข้าถึง${lastErrorStatus ? ` (${lastErrorStatus})` : ''}`
+      `ไม่พบข้อมูลจาก Google Sheet ID นี้ หรือชีตยังไม่ได้เปิดแชร์แบบ "ทุกคนที่มีลิงก์ดูได้"${lastErrorStatus ? ` (${lastErrorStatus})` : ''}`
     ),
     { statusCode: lastErrorStatus === 404 ? 404 : 502 }
   );

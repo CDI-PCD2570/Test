@@ -1068,6 +1068,208 @@ export function parseProjectApprovalStatusMatrix(
   return records;
 }
 
+/**
+ * Generic fallback parser for custom Google Sheets or CSV tables that have at least
+ * a title/project/item column and a budget/amount column.
+ */
+export function parseGenericBudgetMatrix(
+  matrix: string[][],
+  fiscalYear: FiscalYear,
+  units: DepartmentUnit[] = DEFAULT_UNITS
+): BudgetRecord[] {
+  if (matrix.length < 2) return [];
+
+  let headerIdx = -1;
+  for (let r = 0; r < Math.min(matrix.length, 20); r++) {
+    const cells = matrix[r].map((c) => (c || '').replace(/\s+/g, ' ').trim().toLowerCase());
+    const hasTitle = cells.some(
+      (h) =>
+        h.includes('โครงการ') ||
+        h.includes('กิจกรรม') ||
+        h.includes('รายการ') ||
+        h.includes('แผนงาน') ||
+        h.includes('ชื่อ') ||
+        h.includes('title') ||
+        h.includes('project')
+    );
+    const hasAmount = cells.some(
+      (h) =>
+        h.includes('งบ') ||
+        h.includes('วงเงิน') ||
+        h.includes('จำนวนเงิน') ||
+        h.includes('เบิกจ่าย') ||
+        h.includes('amount') ||
+        h.includes('budget')
+    );
+    if (hasTitle && hasAmount) {
+      headerIdx = r;
+      break;
+    }
+  }
+
+  if (headerIdx === -1) return [];
+
+  const headerRow = matrix[headerIdx].map((c) => (c || '').replace(/\s+/g, ' ').trim());
+  const findCol = (predicates: Array<(h: string, idx: number) => boolean>, fallback: number): number => {
+    for (const pred of predicates) {
+      const idx = headerRow.findIndex((h, i) => pred(h, i));
+      if (idx !== -1) return idx;
+    }
+    return fallback >= 0 && fallback < headerRow.length ? fallback : -1;
+  };
+
+  const titleCol = findCol(
+    [
+      (h) => h.includes('แผนงานงบประมาณ'),
+      (h) => h.includes('โครงการ') && !h.includes('ขออนุมัติ'),
+      (h) => h.includes('กิจกรรม'),
+      (h) => h.includes('รายการ'),
+      (h) => h.toLowerCase().includes('title') || h.toLowerCase().includes('project'),
+    ],
+    1
+  );
+
+  const colIdx = {
+    itemNo: findCol([(h) => h === 'ที่', (h) => h.includes('ลำดับ'), (h) => h === '#'], 0),
+    title: titleCol,
+    budget: findCol(
+      [
+        (h, i) =>
+          i !== titleCol &&
+          !isPercentHeader(h) &&
+          !isDisbursedHeader(h) &&
+          !isRemainingHeader(h) &&
+          (h.includes('งบ') || h.includes('วงเงิน') || h.includes('จำนวนเงิน') || h.toLowerCase().includes('budget') || h.toLowerCase().includes('amount')),
+      ],
+      2
+    ),
+    disbursed: findCol(
+      [(h, i) => i !== titleCol && !isPercentHeader(h) && !isRemainingHeader(h) && isDisbursedHeader(h)],
+      -1
+    ),
+    remaining: findCol(
+      [(h, i) => i !== titleCol && !isPercentHeader(h) && isRemainingHeader(h)],
+      -1
+    ),
+    unitRaw: findCol([(h) => h.includes('กลุ่มงาน'), (h) => h.includes('หน่วยงาน'), (h) => h.includes('สังกัด')], -1),
+    status: findCol([(h) => h.includes('สถานะ'), (h) => h.toLowerCase().includes('status')], -1),
+    date: findCol([(h) => h.includes('วันที่'), (h) => h.includes('กำหนด')], -1),
+    quarter: findCol([(h) => h.includes('ไตรมาส')], -1),
+    note: findCol([(h) => h.includes('หมายเหตุ'), (h) => h.includes('ประเด็น'), (h) => h.includes('ข้อสั่งการ')], -1),
+  };
+
+  const getCell = (cols: string[], idx: number): string =>
+    idx >= 0 && idx < cols.length ? (cols[idx] || '').trim() : '';
+
+  let dataAsOf = '';
+  for (let r = matrix.length - 1; r > headerIdx; r--) {
+    const joined = matrix[r].map((c) => (c || '').trim()).filter(Boolean).join(' ');
+    if (joined.includes('ข้อมูล ณ วันที่') || joined.startsWith('ณ วันที่')) {
+      dataAsOf = joined;
+      break;
+    }
+  }
+
+  const now = new Date().toISOString();
+  const records: BudgetRecord[] = [];
+  const usedIds = new Set<string>();
+
+  for (let i = headerIdx + 1; i < matrix.length; i++) {
+    const cols = matrix[i];
+    if (!cols || cols.every((c) => !c || !c.trim())) continue;
+
+    const joined = cols.map((c) => (c || '').trim()).filter(Boolean).join(' ');
+    if (joined.startsWith('ข้อมูล ณ วันที่') || joined.startsWith('ณ วันที่') || joined.startsWith('หมายเหตุ')) {
+      continue;
+    }
+
+    const itemNo = toArabicDigits(getCell(cols, colIdx.itemNo));
+    const title = getCell(cols, colIdx.title).replace(/\s*\n+\s*/g, ' ').trim();
+    const unitRaw = getCell(cols, colIdx.unitRaw);
+    if (!title || isSummaryTotalRow(itemNo, unitRaw, title)) continue;
+
+    const budgetRaw = getCell(cols, colIdx.budget);
+    const disbursedRaw = getCell(cols, colIdx.disbursed);
+    const remainingRaw = getCell(cols, colIdx.remaining);
+    const statusText = getCell(cols, colIdx.status);
+    const dateRaw = getCell(cols, colIdx.date);
+    const quarterRaw = normalizeQuarterLabel(getCell(cols, colIdx.quarter));
+    const note = getCell(cols, colIdx.note);
+
+    const reconciled = reconcileBudgetAmounts({
+      hasPlannedCol: colIdx.budget !== -1,
+      hasDisbursedCol: colIdx.disbursed !== -1,
+      hasRemainingCol: colIdx.remaining !== -1,
+      plannedRaw: budgetRaw,
+      disbursedRaw,
+      remainingRaw,
+      explicitCompleted: false,
+      statusText,
+    });
+
+    if (reconciled.plannedAmount === 0 && reconciled.disbursedAmount === 0 && !itemNo) {
+      continue;
+    }
+
+    const resolvedUnit = unitRaw ? resolveUnitByLabel(unitRaw, units) : units[0];
+    const isCancelled = statusText.includes('ชะลอ') || statusText.includes('ยกเลิก');
+    const isCompleted = isCancelled ? false : reconciled.isCompleted;
+    const status: RecordStatus = isCancelled
+      ? 'ชะลอ/ยกเลิก'
+      : isCompleted
+        ? 'ดำเนินการเรียบร้อยแล้ว'
+        : 'อยู่ระหว่างดำเนินการ';
+
+    const baseId = `gs-${fiscalYear}-${itemNo || records.length + 1}`;
+    let recordId = baseId;
+    let suffix = 2;
+    while (usedIds.has(recordId)) {
+      recordId = `${baseId}-${suffix}`;
+      suffix++;
+    }
+    usedIds.add(recordId);
+
+    const fallbackDate = quarterToIsoDate(quarterRaw, fiscalYear);
+    const baseRecord: BudgetRecord = {
+      id: recordId,
+      fiscalYear,
+      unitId: resolvedUnit.id,
+      unitName: resolvedUnit.name,
+      planCode: `GS-${fiscalYear}-${itemNo || String(records.length + 1)}`,
+      title,
+      category: inferCategory('', title),
+      recordType: isCompleted ? 'เบิกจ่ายจริง' : 'งบจัดสรร / แผนงบ',
+      plannedAmount: reconciled.plannedAmount,
+      disbursedAmount: reconciled.disbursedAmount,
+      status,
+      actionDate: parseThaiShortDateToIso(dateRaw, fallbackDate),
+      documentRef: '',
+      note,
+      updatedAt: now,
+      budgetSection: title.includes('อบรม') ? 'งบฝึกอบรม' : 'งบดำเนินงาน',
+      outputName: 'ผลผลิตที่ 1 การจัดการฐานข้อมูลเพื่อการพัฒนาชุมชน',
+      itemNo,
+      isCompleted,
+      approvalStatus: statusText || 'ตรวจสอบภายใน',
+      targetQuarter: quarterRaw,
+      receivedDate: dateRaw,
+      keyIssue: note,
+      dataAsOf: dataAsOf || undefined,
+      executiveNote: note,
+    };
+
+    const resolved = resolveTrackingDetails(baseRecord);
+    records.push({
+      ...baseRecord,
+      trackingStage: resolved.stage,
+      progressPct: resolved.progressPct,
+      riskLevel: resolved.riskLevel,
+    });
+  }
+
+  return records;
+}
+
 export function parseOperationalPlanCSV(
   rawText: string,
   fiscalYear: FiscalYear,
@@ -1076,7 +1278,9 @@ export function parseOperationalPlanCSV(
   const matrix = parseCsvMatrix(rawText);
   const approvalRecords = parseProjectApprovalStatusMatrix(matrix, fiscalYear, units);
   if (approvalRecords.length > 0) return approvalRecords;
-  return parseOperationalPlanMatrix(matrix, fiscalYear, units);
+  const opRecords = parseOperationalPlanMatrix(matrix, fiscalYear, units);
+  if (opRecords.length > 0) return opRecords;
+  return parseGenericBudgetMatrix(matrix, fiscalYear, units);
 }
 
 export { inferCategory, normalizeSentDate, parseAmount, quarterToIsoDate };
