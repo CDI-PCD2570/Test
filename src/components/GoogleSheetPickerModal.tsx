@@ -41,6 +41,7 @@ interface GoogleSheetPickerModalProps {
     autoSyncSeconds: number;
   }) => Promise<void>;
   onDisconnect: () => void;
+  onDeleteSavedSheet?: (sheetId: string) => Promise<void> | void;
   onSignInGoogle: () => Promise<void>;
   onSignOutGoogle: () => Promise<void>;
 }
@@ -64,6 +65,7 @@ export const GoogleSheetPickerModal: React.FC<GoogleSheetPickerModalProps> = ({
   onClose,
   onConnect,
   onDisconnect,
+  onDeleteSavedSheet,
   onSignInGoogle,
   onSignOutGoogle,
 }) => {
@@ -329,29 +331,47 @@ export const GoogleSheetPickerModal: React.FC<GoogleSheetPickerModalProps> = ({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {savedSheets.map((item) => (
-                    <button
+                    <div
                       key={`${item.sheetId}-${item.sheetName || ''}`}
-                      type="button"
-                      onClick={() => {
-                        setAutoSyncSeconds(item.autoSyncSeconds ?? 5);
-                        void loadTabsForSpreadsheet(
-                          item.sheetId,
-                          item.spreadsheetTitle,
-                          item.sheetName
-                        );
-                      }}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      className={`inline-flex items-center rounded-lg border text-[11px] font-medium transition-colors ${
                         selectedFileId === item.sheetId
                           ? 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
                           : 'border-slate-300 bg-white text-slate-700 hover:border-emerald-400 hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
                       }`}
                     >
-                      <Sheet className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                      <span className="max-w-[180px] truncate">
-                        {item.spreadsheetTitle || 'Google Sheet'}
-                        {item.sheetName ? ` (${item.sheetName})` : ''}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoSyncSeconds(item.autoSyncSeconds ?? 5);
+                          void loadTabsForSpreadsheet(
+                            item.sheetId,
+                            item.spreadsheetTitle,
+                            item.sheetName
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-left"
+                      >
+                        <Sheet className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                        <span className="max-w-[180px] truncate">
+                          {item.spreadsheetTitle || 'Google Sheet'}
+                          {item.sheetName ? ` (${item.sheetName})` : ''}
+                        </span>
+                      </button>
+                      {onDeleteSavedSheet && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onDeleteSavedSheet(item.sheetId);
+                          }}
+                          title="ลบการเชื่อมต่อนี้ออกจากบัญชี"
+                          aria-label={`ลบ ${item.spreadsheetTitle || 'Google Sheet'}`}
+                          className="mr-1 rounded p-0.5 text-slate-400 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-300"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>

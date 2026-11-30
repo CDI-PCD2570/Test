@@ -228,26 +228,52 @@ function normalizeAutoSyncSeconds(val: number): number {
   return [0, 3, 5, 10, 30, 60].includes(val) ? val : 5;
 }
 
-export async function loadFirestoreDefaultSheet(): Promise<GoogleSheetConnectionInfo | null> {
-  const path = 'app_config/default_sheet';
+const REVOKED_LEGACY_SHEET_ID = '1lsNw3XNzA1WW22NGGNJm6g6Uoyl-ahCeXyzVlGR_MDw';
+const REVOKED_LEGACY_CUTOFF_MS = Date.parse('2026-11-30T03:55:00.000Z');
+
+export function isRevokedLegacyDefaultSnapshot(
+  sheetId: string,
+  updatedAtMs: number | null
+): boolean {
+  if (sheetId !== REVOKED_LEGACY_SHEET_ID) return false;
+  return updatedAtMs === null || updatedAtMs <= REVOKED_LEGACY_CUTOFF_MS;
+}
+
+export async function loadFirestoreDefaultSheetRaw(): Promise<{
+  connection: GoogleSheetConnectionInfo;
+  updatedAtMs: number | null;
+} | null> {
   try {
     const snap = await getDoc(doc(db, 'app_config', 'default_sheet'));
     if (!snap.exists()) return null;
     const data = snap.data() as Record<string, unknown>;
     const sheetId = typeof data.sheetId === 'string' ? data.sheetId.trim() : '';
     if (!sheetId) return null;
+    const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+    const updatedAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : null;
     return {
-      sheetId,
-      sheetName: typeof data.sheetName === 'string' ? data.sheetName : undefined,
-      gid: typeof data.gid === 'string' ? data.gid : undefined,
-      spreadsheetTitle:
-        typeof data.spreadsheetTitle === 'string' ? data.spreadsheetTitle : undefined,
-      autoSyncSeconds: normalizeAutoSyncSeconds(Number(data.autoSyncSeconds)),
+      connection: {
+        sheetId,
+        sheetName: typeof data.sheetName === 'string' ? data.sheetName : undefined,
+        gid: typeof data.gid === 'string' ? data.gid : undefined,
+        spreadsheetTitle:
+          typeof data.spreadsheetTitle === 'string' ? data.spreadsheetTitle : undefined,
+        autoSyncSeconds: normalizeAutoSyncSeconds(Number(data.autoSyncSeconds)),
+      },
+      updatedAtMs,
     };
   } catch {
-    // Graceful read fallback when offline or unconfigured
     return null;
   }
+}
+
+export async function loadFirestoreDefaultSheet(): Promise<GoogleSheetConnectionInfo | null> {
+  const raw = await loadFirestoreDefaultSheetRaw();
+  if (!raw) return null;
+  if (isRevokedLegacyDefaultSnapshot(raw.connection.sheetId, raw.updatedAtMs)) {
+    return null;
+  }
+  return raw.connection;
 }
 
 export async function saveFirestoreSheetConnection(
@@ -334,6 +360,47 @@ export async function clearFirestoreDefaultSheet(user: User | null): Promise<voi
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteFirestoreSavedSheet(
+  user: User | null,
+  sheetId: string
+): Promise<void> {
+  if (!user || !user.emailVerified || !sheetId.trim()) return;
+  const savedId = sheetId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  const path = `users/${user.uid}/saved_sheets/${savedId}`;
+  try {
+    const ref = doc(db, 'users', user.uid, 'saved_sheets', savedId);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function purgeRevokedLegacyConnectionFromFirestore(user: User): Promise<void> {
+  if (!user.emailVerified) return;
+  try {
+    const raw = await loadFirestoreDefaultSheetRaw();
+    if (raw && isRevokedLegacyDefaultSnapshot(raw.connection.sheetId, raw.updatedAtMs)) {
+      await clearFirestoreDefaultSheet(user).catch(() => {});
+    }
+    const savedId = REVOKED_LEGACY_SHEET_ID;
+    const savedRef = doc(db, 'users', user.uid, 'saved_sheets', savedId);
+    const savedSnap = await getDoc(savedRef);
+    if (savedSnap.exists()) {
+      const data = savedSnap.data() as Record<string, unknown>;
+      const ts = data.updatedAt as { toMillis?: () => number } | undefined;
+      const updatedAtMs = typeof ts?.toMillis === 'function' ? ts.toMillis() : null;
+      if (isRevokedLegacyDefaultSnapshot(savedId, updatedAtMs)) {
+        await deleteDoc(savedRef).catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore cleanup errors
   }
 }
 

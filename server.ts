@@ -53,6 +53,15 @@ function sanitizeSavedConnection(raw: unknown): SavedSheetConnection | null {
   };
 }
 
+const REVOKED_LEGACY_SHEET_ID = '1lsNw3XNzA1WW22NGGNJm6g6Uoyl-ahCeXyzVlGR_MDw';
+const REVOKED_LEGACY_CUTOFF_MS = Date.parse('2026-11-30T03:55:00.000Z');
+
+function isRevokedLegacyConnection(conn: SavedSheetConnection): boolean {
+  if (conn.sheetId !== REVOKED_LEGACY_SHEET_ID) return false;
+  const ts = Date.parse(conn.updatedAt);
+  return !Number.isFinite(ts) || ts <= REVOKED_LEGACY_CUTOFF_MS;
+}
+
 async function readSavedConnection(): Promise<SavedSheetConnection | null> {
   if (inMemoryConnection) return inMemoryConnection;
   if (!connectionLoadedFromDisk) {
@@ -60,9 +69,12 @@ async function readSavedConnection(): Promise<SavedSheetConnection | null> {
     try {
       const content = await fs.readFile(CONNECTION_STORE_PATH, 'utf8');
       const parsed = sanitizeSavedConnection(JSON.parse(content));
-      if (parsed) {
+      if (parsed && !isRevokedLegacyConnection(parsed)) {
         inMemoryConnection = parsed;
         return parsed;
+      }
+      if (parsed && isRevokedLegacyConnection(parsed)) {
+        await fs.unlink(CONNECTION_STORE_PATH).catch(() => {});
       }
     } catch {
       // No saved file yet
@@ -74,7 +86,7 @@ async function readSavedConnection(): Promise<SavedSheetConnection | null> {
         gid: process.env.GOOGLE_SHEET_GID,
         autoSyncSeconds: 5,
       });
-      if (fromEnv) {
+      if (fromEnv && !isRevokedLegacyConnection(fromEnv)) {
         inMemoryConnection = fromEnv;
         return fromEnv;
       }

@@ -29,9 +29,11 @@ import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import {
   clearFirestoreDefaultSheet,
+  deleteFirestoreSavedSheet,
   initFirebaseAuth,
   listUserSavedSheets,
   loadFirestoreDefaultSheet,
+  purgeRevokedLegacyConnectionFromFirestore,
   saveFirestoreSheetConnection,
   signInWithGoogle,
   signOutFromGoogle,
@@ -70,6 +72,9 @@ import {
 const STORAGE_STATE_KEY = 'thai_budget_2570_gsheet_state_v1';
 const STORAGE_SHEET_META_KEY = 'thai_budget_2570_gsheet_meta_v1';
 const STORAGE_THEME_KEY = 'thai_budget_2570_theme';
+const STORAGE_PURGED_LEGACY_CONN_KEY = 'thai_budget_2570_purged_conn_1lsNw3_v1';
+const STORAGE_PURGED_FS_CONN_KEY = 'thai_budget_2570_purged_fs_1lsNw3_v1';
+const REVOKED_LEGACY_SHEET_ID = '1lsNw3XNzA1WW22NGGNJm6g6Uoyl-ahCeXyzVlGR_MDw';
 const SYNC_CHANNEL_NAME = 'thai_budget_2570_gsheet_realtime_sync';
 const CDD_EMBLEM_URL =
   'https://upload.wikimedia.org/wikipedia/commons/f/fb/Emblem_of_the_Community_Development_Department.svg';
@@ -161,13 +166,26 @@ interface NoticeBanner {
 
 export default function App() {
   const initialState = useMemo(() => {
-    // Purge legacy local-file database keys so previous file database never lingers
+    // Purge legacy local-file database keys and the removed sheet connection once
     try {
       localStorage.removeItem('thai_budget_2570_state_v1');
       localStorage.removeItem('thai_budget_2570_state_v2');
       localStorage.removeItem('thai_budget_2570_state_v3');
       localStorage.removeItem('thai_budget_2570_attached_db_hash');
       localStorage.removeItem('thai_budget_2570_sheet_meta');
+
+      if (!localStorage.getItem(STORAGE_PURGED_LEGACY_CONN_KEY)) {
+        const meta = loadSheetConnectionMeta();
+        if (meta?.sheetId === REVOKED_LEGACY_SHEET_ID) {
+          localStorage.removeItem(STORAGE_SHEET_META_KEY);
+          localStorage.removeItem(STORAGE_STATE_KEY);
+        }
+        const fromUrl = readGoogleSheetConnectionFromUrl();
+        if (fromUrl?.sheetId === REVOKED_LEGACY_SHEET_ID) {
+          syncGoogleSheetUrlQuery(null);
+        }
+        localStorage.setItem(STORAGE_PURGED_LEGACY_CONN_KEY, '1');
+      }
     } catch {
       // ignore storage errors
     }
@@ -306,12 +324,18 @@ export default function App() {
       setGoogleUser(user);
       setGoogleAccessToken(accessToken);
       if (user) {
-        void listUserSavedSheets(user.uid)
-          .then((list) => setSavedSheets(list))
-          .catch(() => setSavedSheets([]));
-        if (sheetConnectionRef.current) {
-          void saveFirestoreSheetConnection(sheetConnectionRef.current, user).catch(() => {});
-        }
+        void (async () => {
+          try {
+            if (!localStorage.getItem(STORAGE_PURGED_FS_CONN_KEY)) {
+              await purgeRevokedLegacyConnectionFromFirestore(user);
+              localStorage.setItem(STORAGE_PURGED_FS_CONN_KEY, '1');
+            }
+          } catch {
+            // ignore storage errors
+          }
+          const list = await listUserSavedSheets(user.uid).catch(() => []);
+          setSavedSheets(list);
+        })();
       } else {
         setSavedSheets([]);
       }
@@ -682,6 +706,9 @@ export default function App() {
   }, [showNotice]);
 
   const executeDisconnectGoogleSheet = useCallback(() => {
+    const prevSheetId = sheetConnectionRef.current?.sheetId;
+    sheetConnectionRef.current = null;
+
     try {
       localStorage.removeItem(STORAGE_SHEET_META_KEY);
       localStorage.removeItem(STORAGE_STATE_KEY);
@@ -691,6 +718,10 @@ export default function App() {
 
     void clearServerSheetConnection();
     void clearFirestoreDefaultSheet(googleUserRef.current).catch(() => {});
+    if (prevSheetId && googleUserRef.current) {
+      void deleteFirestoreSavedSheet(googleUserRef.current, prevSheetId).catch(() => {});
+      setSavedSheets((prev) => prev.filter((item) => item.sheetId !== prevSheetId));
+    }
     syncGoogleSheetUrlQuery(null);
 
     const emptyPayload: PersistedAppState = {
@@ -729,6 +760,21 @@ export default function App() {
     setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
     showNotice('info', 'ตัดการเชื่อมต่อ Google Sheet และล้างข้อมูลบนหน้าจอเรียบร้อยแล้ว');
   }, [showNotice]);
+
+  const handleDeleteSavedSheet = useCallback(
+    async (sheetId: string) => {
+      if (googleUserRef.current) {
+        await deleteFirestoreSavedSheet(googleUserRef.current, sheetId).catch(() => {});
+      }
+      setSavedSheets((prev) => prev.filter((item) => item.sheetId !== sheetId));
+      if (sheetConnectionRef.current?.sheetId === sheetId) {
+        executeDisconnectGoogleSheet();
+      } else {
+        showNotice('info', 'ลบการเชื่อมต่อ Google Sheet ที่บันทึกไว้ออกเรียบร้อยแล้ว');
+      }
+    },
+    [executeDisconnectGoogleSheet, showNotice]
+  );
 
   const handleDisconnectGoogleSheet = () => {
     setConfirmDialog({
@@ -1490,6 +1536,7 @@ export default function App() {
         onClose={() => setSheetModalOpen(false)}
         onConnect={handleConnectGoogleSheet}
         onDisconnect={handleDisconnectGoogleSheet}
+        onDeleteSavedSheet={handleDeleteSavedSheet}
         onSignInGoogle={handleSignInGoogle}
         onSignOutGoogle={handleSignOutGoogle}
       />
