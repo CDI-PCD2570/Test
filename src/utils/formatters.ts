@@ -62,7 +62,8 @@ export function formatThaiDateTime(isoString: string | null): string {
   const beYear = date.getFullYear() + 543;
   const hh = String(date.getHours()).padStart(2, '0');
   const mm = String(date.getMinutes()).padStart(2, '0');
-  return `${day} ${month} ${beYear} เวลา ${hh}:${mm} น.`;
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${day} ${month} ${beYear} เวลา ${hh}:${mm}:${ss} น.`;
 }
 
 /**

@@ -208,7 +208,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 font-semibold">
                     <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                    <span className="truncate">ฐานข้อมูลหลัก S01</span>
+                    <span className="truncate">ฐานข้อมูลหลัก S1</span>
                   </div>
                   <div className="mt-0.5 text-[10px] text-blue-700/80 dark:text-blue-300/80">
                     อัปเดตอัตโนมัติทันที · {formatThaiDateTime(attachedDbSyncedAt)}
@@ -282,7 +282,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
         <div className="border-t border-slate-100 px-4 py-3 text-[11px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400">
           <div className="flex items-center gap-1.5 text-blue-700 dark:text-blue-300">
             <Radio className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">เชื่อมต่อฐานข้อมูล S01 ตลอดเวลา</span>
+            <span className="truncate">เชื่อมต่อฐานข้อมูล S1 ตลอดเวลา</span>
           </div>
         </div>
       </aside>

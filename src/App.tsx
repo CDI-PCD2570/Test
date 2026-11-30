@@ -22,6 +22,7 @@ import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import {
   ATTACHED_DB_FILE_PATH,
+  ATTACHED_DB_STREAM_PATH,
   readAttachedFileDatabase,
 } from './lib/attachedFileDb';
 import {
@@ -318,11 +319,15 @@ export default function App() {
     };
   }, []);
 
-  // Always-on connected database sync (/assets/aistudio/S01_4f084111)
+  // Always-on connected database sync (/assets/aistudio/S1_c298de46)
   const syncFromAttachedFileDatabase = useCallback(
     async (opts: { mode: 'init' | 'poll' | 'manual' | 'reset'; forceOverwrite?: boolean }) => {
       if (isFetchingAttachedRef.current) {
-        if (opts.mode === 'manual' || opts.mode === 'reset') {
+        const currentPending = pendingAttachedSyncRef.current;
+        const isIncomingPriority = opts.mode === 'manual' || opts.mode === 'reset';
+        const isPendingPriority =
+          currentPending?.mode === 'manual' || currentPending?.mode === 'reset';
+        if (isIncomingPriority || !isPendingPriority) {
           pendingAttachedSyncRef.current = opts;
         }
         return;
@@ -385,12 +390,12 @@ export default function App() {
         if (opts.mode === 'manual') {
           showNotice(
             'success',
-            `อัปเดตข้อมูลล่าสุดจากฐานข้อมูล S01 สำเร็จ (${snapshot.records.length} รายการ)`
+            `อัปเดตข้อมูลล่าสุดจากฐานข้อมูล S1 สำเร็จ (${snapshot.records.length} รายการ)`
           );
         } else if (opts.mode === 'poll' && prevHash && hashChanged) {
           showNotice(
             'info',
-            `ตรวจพบการแก้ไขในฐานข้อมูล S01 และอัปเดตข้อมูลบนหน้าเว็บทันทีเรียบร้อยแล้ว (${snapshot.records.length} รายการ)`
+            `ตรวจพบการแก้ไขในฐานข้อมูล S1 และอัปเดตข้อมูลบนหน้าเว็บทันทีเรียบร้อยแล้ว (${snapshot.records.length} รายการ)`
           );
         }
       } catch (err) {
@@ -416,9 +421,21 @@ export default function App() {
     [showNotice]
   );
 
-  // Continuous 1-second live polling + immediate focus/visibility/online refresh
+  // Real-time SSE stream + 1-second polling + immediate focus/visibility/online refresh
   useEffect(() => {
     void syncFromAttachedFileDatabase({ mode: 'init' });
+
+    let eventSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      try {
+        eventSource = new EventSource(ATTACHED_DB_STREAM_PATH);
+        eventSource.addEventListener('db-update', () => {
+          void syncFromAttachedFileDatabase({ mode: 'poll' });
+        });
+      } catch {
+        eventSource = null;
+      }
+    }
 
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -437,6 +454,9 @@ export default function App() {
     window.addEventListener('online', onImmediateCheck);
 
     return () => {
+      if (eventSource) {
+        eventSource.close();
+      }
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onImmediateCheck);
       window.removeEventListener('focus', onImmediateCheck);
@@ -645,10 +665,10 @@ export default function App() {
       isOpen: true,
       title: 'ยืนยันรีเซ็ตข้อมูลทั้งหมด?',
       description:
-        'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจากฐานข้อมูล S01 ใหม่ทั้งหมด',
+        'ค่าที่ปรับแก้ในเครื่องและตัวกรองทั้งหมดจะถูกล้าง แล้วโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ใหม่ทั้งหมด',
       details: [
         `รายการปัจจุบันในระบบ: ${records.length} รายการ`,
-        'ล้างแคชในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S01 ทันที',
+        'ล้างแคชในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ทันที',
         'รีเซ็ตมุมมองกลับเป็นค่าเริ่มต้น (ปีงบประมาณ พ.ศ. 2570)',
       ],
       confirmLabel: 'ยืนยันรีเซ็ตทั้งหมด',
@@ -656,7 +676,7 @@ export default function App() {
       tone: 'danger',
       onConfirm: () => {
         setConfirmBusy(true);
-        executeFullReset('รีเซ็ตข้อมูลและโหลดข้อมูลล่าสุดจากฐานข้อมูล S01 เรียบร้อยแล้ว');
+        executeFullReset('รีเซ็ตข้อมูลและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 เรียบร้อยแล้ว');
       },
     });
   };
@@ -794,12 +814,12 @@ export default function App() {
 
       {/* Main Content Container */}
       <main key={systemRefreshKey} className="mx-auto w-full max-w-[1440px] flex-1 space-y-5 px-4 py-5 sm:px-6">
-        {/* Always-On Connected S01 Database Strip */}
+        {/* Always-On Connected S1 Database Strip */}
         <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Radio className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
             <span>
-              เชื่อมต่อฐานข้อมูล <strong>S01</strong> ตลอดเวลา · อัปเดตอัตโนมัติเมื่อข้อมูลเปลี่ยน
+              เชื่อมต่อฐานข้อมูล <strong>S1</strong> ตลอดเวลา · อัปเดตอัตโนมัติเมื่อข้อมูลเปลี่ยน
               {attachedDbSyncedAt
                 ? ` · ตรวจสอบล่าสุด: ${formatThaiDateTime(attachedDbSyncedAt)}`
                 : ''}
@@ -903,7 +923,7 @@ export default function App() {
                 onClick={handleResetAllData}
                 disabled={records.length === 0 && ceilings.length === 0}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-40 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:border-rose-800 dark:hover:bg-rose-950/40 dark:hover:text-rose-300"
-                title="ล้างค่าที่ปรับแก้ในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S01 ใหม่"
+                title="ล้างค่าที่ปรับแก้ในเครื่องและโหลดข้อมูลล่าสุดจากฐานข้อมูล S1 ใหม่"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 รีเซ็ตข้อมูลทั้งหมด

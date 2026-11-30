@@ -13,8 +13,10 @@ import {
   toArabicDigits,
 } from '../utils/csvImporter';
 
-export const ATTACHED_DB_FILE_PATH = '/assets/aistudio/S01_4f084111';
-export const ATTACHED_DB_DISPLAY_NAME = 'ฐานข้อมูลหลัก S01 (เชื่อมต่อตลอดเวลา)';
+export const ATTACHED_DB_FILE_PATH = '/assets/aistudio/S1_c298de46';
+export const ATTACHED_DB_API_PATH = '/api/db/s1';
+export const ATTACHED_DB_STREAM_PATH = '/api/db/s1/stream';
+export const ATTACHED_DB_DISPLAY_NAME = 'ฐานข้อมูลหลัก S1 (เชื่อมต่อตลอดเวลา)';
 
 export interface AttachedFileDbSnapshot {
   fiscalYear: FiscalYear;
@@ -75,31 +77,45 @@ function detectFiscalYearFromMatrix(matrix: string[][], fallback: FiscalYear): F
   return fallback;
 }
 
+async function fetchDatabaseArrayBuffer(): Promise<ArrayBuffer> {
+  const cacheBust = `_t=${Date.now()}&_r=${Math.random().toString(36).slice(2, 7)}`;
+  const endpoints = [ATTACHED_DB_API_PATH, ATTACHED_DB_FILE_PATH];
+
+  let lastStatus = 0;
+  for (const base of endpoints) {
+    const separator = base.includes('?') ? '&' : '?';
+    const url = `${base}${separator}${cacheBust}`;
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+          Expires: '0',
+        },
+      });
+      if (res.ok) {
+        return await res.arrayBuffer();
+      }
+      lastStatus = res.status;
+    } catch {
+      // Try next fallback endpoint
+    }
+  }
+
+  throw new Error(
+    `ไม่สามารถอ่านไฟล์ฐานข้อมูล ${ATTACHED_DB_FILE_PATH} ได้${lastStatus ? ` (${lastStatus})` : ''}`
+  );
+}
+
 export async function readAttachedFileDatabase(
   fiscalYear: FiscalYear = '2570',
   units: DepartmentUnit[] = DEFAULT_UNITS
 ): Promise<AttachedFileDbSnapshot> {
-  const separator = ATTACHED_DB_FILE_PATH.includes('?') ? '&' : '?';
-  const cacheBust = `_t=${Date.now()}&_r=${Math.random().toString(36).slice(2, 7)}`;
-  const url = `${ATTACHED_DB_FILE_PATH}${separator}${cacheBust}`;
-
-  const res = await fetch(url, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: {
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
-      Pragma: 'no-cache',
-      Expires: '0',
-    },
-  });
-
-  if (!res.ok) {
-    throw new Error(`ไม่สามารถอ่านไฟล์ฐานข้อมูล ${ATTACHED_DB_FILE_PATH} ได้ (${res.status})`);
-  }
-
-  const buffer = await res.arrayBuffer();
+  const buffer = await fetchDatabaseArrayBuffer();
   const { text } = decodeTextSmart(buffer);
-  const hash = computeContentHash(text);
+  const hash = `s1v1:${computeContentHash(text)}`;
   const matrix = parseCsvMatrix(text);
   const detectedYear = detectFiscalYearFromMatrix(matrix, fiscalYear);
 
