@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -51,6 +51,7 @@ interface ExecutiveReportProps {
   units: DepartmentUnit[];
   yearRecords: BudgetRecord[];
   yearCeilings: BudgetCeiling[];
+  dbSyncVersion?: number;
   onSelectUnit: (unitId: string) => void;
   onUpdateProjectTracking?: (
     recordId: string,
@@ -124,6 +125,7 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   units,
   yearRecords,
   yearCeilings,
+  dbSyncVersion = 0,
   onSelectUnit,
   onUpdateProjectTracking,
   onOpenTrackingView,
@@ -135,6 +137,10 @@ export const ExecutiveReport: React.FC<ExecutiveReportProps> = ({
   const [trackerSearch, setTrackerSearch] = useState('');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNoteDrafts({});
+  }, [dbSyncVersion]);
 
   const centralCeiling = useMemo(
     () =>

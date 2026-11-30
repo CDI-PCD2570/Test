@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -41,6 +41,7 @@ interface ProjectTrackingBoardProps {
   records: BudgetRecord[];
   units: DepartmentUnit[];
   fiscalYear: string;
+  dbSyncVersion?: number;
   onUpdateProjectTracking: (
     recordId: string,
     patch: {
@@ -148,6 +149,7 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
   records,
   units,
   fiscalYear,
+  dbSyncVersion = 0,
   onUpdateProjectTracking,
   onToggleCompleted,
   onDelete,
@@ -159,6 +161,10 @@ export const ProjectTrackingBoard: React.FC<ProjectTrackingBoardProps> = ({
   const [riskFilter, setRiskFilter] = useState<'ALL' | ProjectRiskLevel>('ALL');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    setNoteDrafts({});
+  }, [dbSyncVersion]);
 
   // Search + Risk filtering first (so category counts stay intuitive)
   const baseFiltered = useMemo(() => {

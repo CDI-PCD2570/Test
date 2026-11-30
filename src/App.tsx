@@ -175,6 +175,7 @@ export default function App() {
   const [attachedDbSyncedAt, setAttachedDbSyncedAt] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [systemRefreshKey, setSystemRefreshKey] = useState(0);
+  const [dbSyncVersion, setDbSyncVersion] = useState(0);
 
   // Feedback & Confirm Dialog
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
@@ -339,11 +340,12 @@ export default function App() {
         const prevHash = lastAttachedHashRef.current;
         const hashChanged = !prevHash || prevHash !== snapshot.hash;
         const currentYearRecords = recordsRef.current.filter((r) => r.fiscalYear === targetYear);
-        const hasNoYearRecords = currentYearRecords.length === 0;
+        const needsInitialPopulate =
+          currentYearRecords.length === 0 && snapshot.records.length > 0;
         const shouldApplyRecords =
           Boolean(opts.forceOverwrite) ||
           opts.mode === 'reset' ||
-          hasNoYearRecords ||
+          needsInitialPopulate ||
           hashChanged;
 
         setAttachedDbSyncedAt(snapshot.fetchedAt);
@@ -370,9 +372,14 @@ export default function App() {
             });
           }
 
-          if (hashChanged && snapshot.records.length > 0) {
+          if (
+            (hashChanged || opts.forceOverwrite || opts.mode === 'reset') &&
+            snapshot.records.length > 0
+          ) {
             setSelectedYear(targetYear);
           }
+
+          setDbSyncVersion((v) => v + 1);
         }
 
         if (opts.mode === 'manual') {
@@ -987,6 +994,7 @@ export default function App() {
               units={units}
               yearRecords={yearRecordsForExecutive}
               yearCeilings={yearCeilingsAllUnits}
+              dbSyncVersion={dbSyncVersion}
               onSelectUnit={(unitId) => setSelectedUnitId(unitId)}
               onUpdateProjectTracking={handleUpdateProjectTracking}
               onOpenTrackingView={() => {
@@ -1001,6 +1009,7 @@ export default function App() {
             records={filteredRecords}
             units={units}
             fiscalYear={selectedYear}
+            dbSyncVersion={dbSyncVersion}
             onUpdateProjectTracking={handleUpdateProjectTracking}
             onToggleCompleted={handleToggleRecordCompleted}
             onDelete={handleDeleteRecord}
