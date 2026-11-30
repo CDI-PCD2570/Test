@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fs from 'fs/promises';
 import express from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
@@ -6,6 +7,95 @@ import { createServer as createViteServer } from 'vite';
 
 const PORT = Number(process.env.PORT || 3000);
 const SHEET_ID_PATTERN = /^(?:e\/)?[a-zA-Z0-9_-]{10,160}$/;
+const CONNECTION_STORE_PATH = path.resolve(process.cwd(), '.sheet-connection.json');
+
+interface SavedSheetConnection {
+  sheetId: string;
+  sheetName?: string;
+  gid?: string;
+  spreadsheetTitle?: string;
+  autoSyncSeconds: number;
+  updatedAt: string;
+}
+
+let inMemoryConnection: SavedSheetConnection | null = null;
+let connectionLoadedFromDisk = false;
+
+function sanitizeSavedConnection(raw: unknown): SavedSheetConnection | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const sheetId = typeof obj.sheetId === 'string' ? obj.sheetId.trim() : '';
+  if (!SHEET_ID_PATTERN.test(sheetId)) return null;
+
+  const sheetName =
+    typeof obj.sheetName === 'string' && obj.sheetName.trim()
+      ? obj.sheetName.trim().slice(0, 120)
+      : undefined;
+  const gid =
+    typeof obj.gid === 'string' && /^\d+$/.test(obj.gid.trim()) ? obj.gid.trim() : undefined;
+  const spreadsheetTitle =
+    typeof obj.spreadsheetTitle === 'string' && obj.spreadsheetTitle.trim()
+      ? obj.spreadsheetTitle.trim().slice(0, 200)
+      : undefined;
+  const rawSync = Number(obj.autoSyncSeconds);
+  const autoSyncSeconds = [0, 3, 5, 10, 30, 60].includes(rawSync) ? rawSync : 5;
+
+  return {
+    sheetId,
+    sheetName,
+    gid,
+    spreadsheetTitle,
+    autoSyncSeconds,
+    updatedAt:
+      typeof obj.updatedAt === 'string' && obj.updatedAt
+        ? obj.updatedAt
+        : new Date().toISOString(),
+  };
+}
+
+async function readSavedConnection(): Promise<SavedSheetConnection | null> {
+  if (inMemoryConnection) return inMemoryConnection;
+  if (!connectionLoadedFromDisk) {
+    connectionLoadedFromDisk = true;
+    try {
+      const content = await fs.readFile(CONNECTION_STORE_PATH, 'utf8');
+      const parsed = sanitizeSavedConnection(JSON.parse(content));
+      if (parsed) {
+        inMemoryConnection = parsed;
+        return parsed;
+      }
+    } catch {
+      // No saved file yet
+    }
+    if (process.env.GOOGLE_SHEET_ID) {
+      const fromEnv = sanitizeSavedConnection({
+        sheetId: process.env.GOOGLE_SHEET_ID,
+        sheetName: process.env.GOOGLE_SHEET_NAME,
+        gid: process.env.GOOGLE_SHEET_GID,
+        autoSyncSeconds: 5,
+      });
+      if (fromEnv) {
+        inMemoryConnection = fromEnv;
+        return fromEnv;
+      }
+    }
+  }
+  return inMemoryConnection;
+}
+
+async function writeSavedConnection(conn: SavedSheetConnection | null): Promise<void> {
+  inMemoryConnection = conn;
+  connectionLoadedFromDisk = true;
+  try {
+    if (conn) {
+      await fs.writeFile(CONNECTION_STORE_PATH, JSON.stringify(conn, null, 2), 'utf8');
+    } else {
+      await fs.unlink(CONNECTION_STORE_PATH);
+    }
+  } catch {
+    // Ignore read-only filesystem errors; inMemoryConnection still serves live traffic
+  }
+}
 
 function setNoCacheHeaders(res: Response) {
   res.setHeader(
@@ -21,14 +111,17 @@ function sha256(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 }
 
-function isHtmlAuthWall(text: string, contentType: string): boolean {
+function isHtmlAuthWall(text: string, contentType: string, finalUrl: string, status: number): boolean {
+  if (status === 404) return false;
   const ct = contentType.toLowerCase();
   const sample = text.slice(0, 800).trim().toLowerCase();
+  const urlLower = finalUrl.toLowerCase();
   return (
+    urlLower.includes('accounts.google.com') ||
+    sample.includes('accounts.google.com/servicelogin') ||
     ct.includes('text/html') ||
     sample.startsWith('<!doctype html') ||
-    sample.startsWith('<html') ||
-    sample.includes('accounts.google.com/servicelogin')
+    sample.startsWith('<html')
   );
 }
 
@@ -88,7 +181,7 @@ async function fetchPublicGoogleSheetCsv(
       const text = await upstream.text();
       const ct = upstream.headers.get('content-type') || '';
 
-      if (isHtmlAuthWall(text, ct)) {
+      if (isHtmlAuthWall(text, ct, upstream.url || url, upstream.status)) {
         sawAuthWall = true;
         continue;
       }
@@ -221,6 +314,31 @@ async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.set('etag', false);
+  app.use(express.json({ limit: '16kb' }));
+
+  // Remembered Google Sheet ID config for sharing across sessions/users
+  app.get('/api/sheets/connection', async (_req: Request, res: Response) => {
+    setNoCacheHeaders(res);
+    const connection = await readSavedConnection();
+    res.status(200).json({ connection });
+  });
+
+  app.post('/api/sheets/connection', async (req: Request, res: Response) => {
+    setNoCacheHeaders(res);
+    const sanitized = sanitizeSavedConnection(req.body);
+    if (!sanitized) {
+      res.status(400).json({ error: 'รูปแบบ Google Sheet ID ไม่ถูกต้อง' });
+      return;
+    }
+    await writeSavedConnection(sanitized);
+    res.status(200).json({ ok: true, connection: sanitized });
+  });
+
+  app.delete('/api/sheets/connection', async (_req: Request, res: Response) => {
+    setNoCacheHeaders(res);
+    await writeSavedConnection(null);
+    res.status(200).json({ ok: true });
+  });
 
   // Live Google Sheets proxy (reads public shared sheets or authenticated Sheets API v4 via client Bearer token)
   app.get('/api/sheets/fetch', async (req: Request, res: Response) => {

@@ -1,12 +1,3 @@
-import { getApp, getApps, initializeApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  signInWithPopup,
-  User,
-} from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
 import {
   BudgetCeiling,
   BudgetRecord,
@@ -23,89 +14,6 @@ import {
   parseProjectApprovalStatusMatrix,
   toArabicDigits,
 } from '../utils/csvImporter';
-
-export const GOOGLE_SHEETS_SCOPES = [
-  'https://www.googleapis.com/auth/spreadsheets.readonly',
-] as const;
-
-const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(firebaseApp);
-
-const provider = new GoogleAuthProvider();
-for (const scope of GOOGLE_SHEETS_SCOPES) {
-  provider.addScope(scope);
-}
-
-// Strict in-memory token caching (never persisted to localStorage/sessionStorage)
-let isSigningIn = false;
-let cachedAccessToken: string | null = null;
-
-function formatFirebaseAuthError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code || '')
-      : '';
-
-  if (code === 'auth/popup-closed-by-user') {
-    return 'ปิดหน้าต่างเข้าสู่ระบบ Google ก่อนดำเนินการเสร็จสิ้น';
-  }
-  if (code === 'auth/popup-blocked') {
-    return 'เบราว์เซอร์บล็อกหน้าต่างป๊อปอัป กรุณาอนุญาตป๊อปอัปหรือใช้การแชร์ลิงก์ Google Sheet แทน';
-  }
-  if (code === 'auth/unauthorized-domain') {
-    return 'โดเมนนี้ยังไม่ได้รับอนุญาตใน Google Sign-In แนะนำให้ตั้งค่า Google Sheet เป็น "ทุกคนที่มีลิงก์ดูได้" แล้วเชื่อมต่อผ่าน Sheet ID โดยตรง';
-  }
-  if (code === 'auth/operation-not-allowed') {
-    return 'ระบบยังไม่ได้เปิดใช้งาน Google Sign-In แนะนำให้ตั้งค่า Google Sheet เป็น "ทุกคนที่มีลิงก์ดูได้" แล้วเชื่อมต่อผ่าน Sheet ID โดยตรง';
-  }
-  return err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วยบัญชี Google ได้';
-}
-
-export function initGoogleAuth(
-  onAuthChange?: (user: User | null, hasToken: boolean) => void
-) {
-  return onAuthStateChanged(auth, (user) => {
-    if (!user && !isSigningIn) {
-      cachedAccessToken = null;
-    }
-    if (onAuthChange) {
-      onAuthChange(user, Boolean(user && cachedAccessToken));
-    }
-  });
-}
-
-export async function signInWithGoogleForSheets(): Promise<{
-  user: User;
-  accessToken: string;
-}> {
-  isSigningIn = true;
-  try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('ไม่สามารถรับสิทธิ์การเข้าถึง Google Sheets จากบัญชี Google ได้');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
-  } finally {
-    isSigningIn = false;
-  }
-}
-
-export async function signOutGoogleForSheets(): Promise<void> {
-  cachedAccessToken = null;
-  await auth.signOut();
-}
-
-export function getInMemoryGoogleToken(): string | null {
-  return cachedAccessToken;
-}
-
-export function getCurrentGoogleUser(): User | null {
-  return auth.currentUser;
-}
 
 export function parseGoogleSheetInput(rawInput: string): {
   sheetId: string;
@@ -153,6 +61,113 @@ export function parseGoogleSheetInput(rawInput: string): {
   throw new Error(
     'รูปแบบ Google Sheet ID ไม่ถูกต้อง กรุณากรอกรหัส Sheet ID (หลัง /d/) หรือวางลิงก์ Google Sheets เต็มรูปแบบ'
   );
+}
+
+export function readGoogleSheetConnectionFromUrl(): GoogleSheetConnectionInfo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawId = params.get('sheetId') || params.get('sheet') || '';
+    if (!rawId.trim()) return null;
+    const parsed = parseGoogleSheetInput(rawId);
+    const sheetName = (params.get('sheetName') || params.get('tab') || '').trim() || undefined;
+    const gidParam = (params.get('gid') || '').trim();
+    const gid = /^\d+$/.test(gidParam) ? gidParam : parsed.gid;
+    const syncRaw = Number(params.get('sync'));
+    const autoSyncSeconds = [0, 3, 5, 10, 30, 60].includes(syncRaw) ? syncRaw : 5;
+    return {
+      sheetId: parsed.sheetId,
+      sheetName,
+      gid,
+      autoSyncSeconds,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildGoogleSheetShareUrl(
+  connection: Pick<GoogleSheetConnectionInfo, 'sheetId' | 'sheetName' | 'gid' | 'autoSyncSeconds'>
+): string {
+  if (typeof window === 'undefined') return '';
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('sheetId', connection.sheetId.trim());
+  if (connection.sheetName && connection.sheetName.trim()) {
+    url.searchParams.set('sheetName', connection.sheetName.trim());
+  }
+  if (connection.gid && connection.gid.trim()) {
+    url.searchParams.set('gid', connection.gid.trim());
+  }
+  if (connection.autoSyncSeconds !== 5) {
+    url.searchParams.set('sync', String(connection.autoSyncSeconds));
+  }
+  return url.toString();
+}
+
+export function syncGoogleSheetUrlQuery(
+  connection: Pick<
+    GoogleSheetConnectionInfo,
+    'sheetId' | 'sheetName' | 'gid' | 'autoSyncSeconds'
+  > | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const nextUrl = connection
+      ? buildGoogleSheetShareUrl(connection)
+      : `${window.location.origin}${window.location.pathname}`;
+    if (window.location.href !== nextUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
+export async function loadServerSavedSheetConnection(): Promise<GoogleSheetConnectionInfo | null> {
+  try {
+    const res = await fetch(`/api/sheets/connection?_t=${Date.now()}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { connection?: GoogleSheetConnectionInfo | null };
+    if (!data?.connection?.sheetId) return null;
+    return data.connection;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveServerSheetConnection(
+  connection: Pick<
+    GoogleSheetConnectionInfo,
+    'sheetId' | 'sheetName' | 'gid' | 'spreadsheetTitle' | 'autoSyncSeconds'
+  >
+): Promise<void> {
+  try {
+    await fetch('/api/sheets/connection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sheetId: connection.sheetId,
+        sheetName: connection.sheetName,
+        gid: connection.gid,
+        spreadsheetTitle: connection.spreadsheetTitle,
+        autoSyncSeconds: connection.autoSyncSeconds,
+      }),
+    });
+  } catch {
+    // Ignore network errors; localStorage + URL query still preserve connection
+  }
+}
+
+export async function clearServerSheetConnection(): Promise<void> {
+  try {
+    await fetch('/api/sheets/connection', { method: 'DELETE' });
+  } catch {
+    // Ignore
+  }
 }
 
 function computeClientHash(text: string): string {
@@ -212,65 +227,6 @@ async function fetchDirectFromBrowserFallback(
   const sheetId = connection.sheetId.trim();
   const ts = Date.now();
 
-  if (cachedAccessToken && !sheetId.startsWith('e/')) {
-    const metaRes = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=properties.title,sheets(properties(sheetId,title,index))`,
-      {
-        headers: { Authorization: `Bearer ${cachedAccessToken}` },
-      }
-    );
-    if (metaRes.ok) {
-      const meta = (await metaRes.json()) as {
-        properties?: { title?: string };
-        sheets?: Array<{ properties?: { sheetId?: number; title?: string } }>;
-      };
-      const availableSheets = (meta.sheets || [])
-        .map((s) => ({
-          sheetId: Number(s.properties?.sheetId ?? 0),
-          title: String(s.properties?.title || '').trim(),
-        }))
-        .filter((s) => Boolean(s.title));
-
-      let targetTitle = availableSheets[0]?.title || 'Sheet1';
-      if (connection.sheetName?.trim()) {
-        const found = availableSheets.find(
-          (s) => s.title.toLowerCase() === connection.sheetName!.trim().toLowerCase()
-        );
-        if (found) targetTitle = found.title;
-      } else if (connection.gid?.trim()) {
-        const found = availableSheets.find((s) => String(s.sheetId) === connection.gid!.trim());
-        if (found) targetTitle = found.title;
-      }
-
-      const range = `'${targetTitle.replace(/'/g, "''")}'`;
-      const valRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`,
-        {
-          headers: { Authorization: `Bearer ${cachedAccessToken}` },
-        }
-      );
-      if (valRes.ok) {
-        const valJson = (await valRes.json()) as { values?: unknown[][] };
-        const values = Array.isArray(valJson.values)
-          ? valJson.values.map((row) =>
-              Array.isArray(row) ? row.map((c) => (c == null ? '' : String(c))) : []
-            )
-          : [];
-        return {
-          source: 'api',
-          sheetId,
-          spreadsheetTitle: meta.properties?.title || 'Google Spreadsheet',
-          sheetName: targetTitle,
-          availableSheets,
-          values,
-          hash: computeClientHash(JSON.stringify(values)),
-          fetchedAt: new Date().toISOString(),
-        };
-      }
-    }
-  }
-
-  // Public gviz CORS endpoint fallback
   let directUrl = '';
   if (sheetId.startsWith('e/')) {
     directUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/pub?output=csv${connection.gid ? `&gid=${encodeURIComponent(connection.gid)}&single=true` : ''}&_t=${ts}`;
@@ -323,9 +279,6 @@ export async function fetchGoogleSheetSnapshot(
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     Pragma: 'no-cache',
   };
-  if (cachedAccessToken) {
-    headers.Authorization = `Bearer ${cachedAccessToken}`;
-  }
 
   let payload: Partial<ServerSheetFetchResponse> | null = null;
   let serverErrorMessage = '';
@@ -342,9 +295,6 @@ export async function fetchGoogleSheetSnapshot(
       if (res.ok) {
         payload = json;
       } else {
-        if (res.status === 401 && cachedAccessToken) {
-          cachedAccessToken = null;
-        }
         serverErrorMessage = json.error || `เกิดข้อผิดพลาด (${res.status})`;
       }
     }

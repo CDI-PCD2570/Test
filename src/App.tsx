@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Coins,
   Filter,
@@ -11,6 +11,7 @@ import {
   Receipt,
   RefreshCw,
   RotateCcw,
+  Share2,
   Sheet,
   Sun,
   TrendingUp,
@@ -25,8 +26,13 @@ import { GoogleSheetModal } from './components/GoogleSheetModal';
 import { OffCanvasSidebar } from './components/OffCanvasSidebar';
 import { ProjectTrackingBoard } from './components/ProjectTrackingBoard';
 import {
+  buildGoogleSheetShareUrl,
+  clearServerSheetConnection,
   fetchGoogleSheetSnapshot,
-  initGoogleAuth,
+  loadServerSavedSheetConnection,
+  readGoogleSheetConnectionFromUrl,
+  saveServerSheetConnection,
+  syncGoogleSheetUrlQuery,
 } from './lib/googleSheets';
 import {
   BudgetCeiling,
@@ -192,6 +198,27 @@ export default function App() {
   // Workspace Navigation View
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('dashboard');
 
+  // Initial Google Sheet ID priority: URL ?sheetId=... -> localStorage -> server saved connection
+  const initialSheetChoice = useMemo(() => {
+    const fromUrl = readGoogleSheetConnectionFromUrl();
+    const fromStorage = loadSheetConnectionMeta();
+    if (fromUrl) {
+      const sameSheet =
+        fromStorage &&
+        fromStorage.sheetId === fromUrl.sheetId &&
+        (fromStorage.sheetName || '') === (fromUrl.sheetName || '') &&
+        (fromStorage.gid || '') === (fromUrl.gid || '');
+      return {
+        connection: sameSheet ? { ...fromStorage, autoSyncSeconds: fromUrl.autoSyncSeconds } : fromUrl,
+        fromUrlChangedSheet: Boolean(!sameSheet),
+      };
+    }
+    return {
+      connection: fromStorage,
+      fromUrlChangedSheet: false,
+    };
+  }, []);
+
   // Filters
   const [selectedYear, setSelectedYear] = useState<FiscalYear>(
     initialState?.selectedYear || '2570'
@@ -201,16 +228,20 @@ export default function App() {
 
   // Core Budget Data
   const [units, setUnits] = useState<DepartmentUnit[]>(initialState?.units || DEFAULT_UNITS);
-  const [ceilings, setCeilings] = useState<BudgetCeiling[]>(initialState?.ceilings || []);
-  const [records, setRecords] = useState<BudgetRecord[]>(initialState?.records || []);
+  const [ceilings, setCeilings] = useState<BudgetCeiling[]>(
+    initialSheetChoice.fromUrlChangedSheet ? [] : initialState?.ceilings || []
+  );
+  const [records, setRecords] = useState<BudgetRecord[]>(
+    initialSheetChoice.fromUrlChangedSheet ? [] : initialState?.records || []
+  );
 
   // Google Sheet ID Connection State
-  const [sheetConnection, setSheetConnection] = useState<GoogleSheetConnectionInfo | null>(() =>
-    loadSheetConnectionMeta()
+  const [sheetConnection, setSheetConnection] = useState<GoogleSheetConnectionInfo | null>(
+    initialSheetChoice.connection
   );
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [sheetModalOpen, setSheetModalOpen] = useState(false);
   const [isSyncingSheet, setIsSyncingSheet] = useState(false);
+  const [copiedShareUrl, setCopiedShareUrl] = useState(false);
 
   // UI & Sync State
   const [logoLoadError, setLogoLoadError] = useState(false);
@@ -251,15 +282,25 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Monitor Firebase Google Auth state
+  // Load remembered connection from backend if user opened root URL in a fresh browser,
+  // or sync existing local/URL connection to backend so others opening root URL get it too.
   useEffect(() => {
-    const unsubscribe = initGoogleAuth((user) => {
-      setGoogleUser(user);
+    let cancelled = false;
+    if (sheetConnectionRef.current) {
+      void saveServerSheetConnection(sheetConnectionRef.current);
+      return;
+    }
+    void loadServerSavedSheetConnection().then((serverConn) => {
+      if (cancelled || !serverConn || sheetConnectionRef.current) return;
+      sheetConnectionRef.current = serverConn;
+      setSheetConnection(serverConn);
     });
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Persist Google Sheet connection metadata (no secrets/tokens)
+  // Persist Google Sheet connection metadata locally and keep shareable URL query synchronized
   useEffect(() => {
     try {
       if (sheetConnection) {
@@ -270,6 +311,7 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
+    syncGoogleSheetUrlQuery(sheetConnection);
   }, [sheetConnection]);
 
   // Real-time localStorage persistence + BroadcastChannel cross-tab sync
@@ -525,13 +567,32 @@ export default function App() {
     setIsSyncingSheet(true);
     try {
       await syncFromGoogleSheet(candidate, 'manual', true);
-      const updated = sheetConnectionRef.current;
-      lastManualConnectKeyRef.current = `${updated?.sheetId || candidate.sheetId}|${updated?.sheetName || ''}|${updated?.gid || ''}`;
+      const updated = sheetConnectionRef.current || candidate;
+      await saveServerSheetConnection(updated);
+      lastManualConnectKeyRef.current = `${updated.sheetId}|${updated.sheetName || ''}|${updated.gid || ''}`;
       setSheetModalOpen(false);
     } finally {
       setIsSyncingSheet(false);
     }
   };
+
+  const handleCopyShareUrl = useCallback(async () => {
+    const activeConn = sheetConnectionRef.current;
+    if (!activeConn) return;
+    const shareUrl = buildGoogleSheetShareUrl(activeConn);
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShareUrl(true);
+      window.setTimeout(() => setCopiedShareUrl(false), 2500);
+      showNotice(
+        'success',
+        'คัดลอกลิงก์ส่งต่อเรียบร้อยแล้ว — ผู้รับเปิดลิงก์จะเชื่อมต่อ Google Sheet และเห็นข้อมูลล่าสุดทันที'
+      );
+    } catch {
+      setSheetModalOpen(true);
+      showNotice('info', 'กรุณาคัดลอกลิงก์ส่งต่อจากหน้าต่างตั้งค่า Google Sheet');
+    }
+  }, [showNotice]);
 
   const executeDisconnectGoogleSheet = useCallback(() => {
     try {
@@ -540,6 +601,9 @@ export default function App() {
     } catch {
       // ignore
     }
+
+    void clearServerSheetConnection();
+    syncGoogleSheetUrlQuery(null);
 
     const emptyPayload: PersistedAppState = {
       selectedYear: '2570',
@@ -830,6 +894,9 @@ export default function App() {
             setSheetModalOpen(true);
           }
         }}
+        onCopyShareUrl={() => {
+          void handleCopyShareUrl();
+        }}
         onToggleTheme={() => setIsDark((d) => !d)}
       />
 
@@ -931,6 +998,25 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleCopyShareUrl();
+                }}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-blue-300 bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+              >
+                {copiedShareUrl ? (
+                  <>
+                    <Check className="h-3 w-3" />
+                    คัดลอกลิงก์แล้ว
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3 w-3" />
+                    คัดลอกลิงก์ส่งต่อ
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -1187,7 +1273,6 @@ export default function App() {
       <GoogleSheetModal
         isOpen={sheetModalOpen}
         connection={sheetConnection}
-        googleUser={googleUser}
         isConnecting={isSyncingSheet}
         onClose={() => setSheetModalOpen(false)}
         onConnect={handleConnectGoogleSheet}

@@ -7,6 +7,7 @@ import {
   Link2,
   Moon,
   RefreshCw,
+  Share2,
   Sheet,
   Sun,
   TrendingUp,
@@ -31,6 +32,7 @@ interface OffCanvasSidebarProps {
   onSelectYear: (year: FiscalYear) => void;
   onOpenSheetModal: () => void;
   onSyncSheetNow: () => void;
+  onCopyShareUrl: () => void;
   onToggleTheme: () => void;
 }
 
@@ -50,6 +52,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
   onSelectYear,
   onOpenSheetModal,
   onSyncSheetNow,
+  onCopyShareUrl,
   onToggleTheme,
 }) => {
   useEffect(() => {
@@ -241,7 +244,7 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
                 </div>
               )}
 
-              <div className="mt-2.5 flex items-center gap-1.5">
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -254,15 +257,25 @@ export const OffCanvasSidebar: React.FC<OffCanvasSidebarProps> = ({
                   {sheetConnection ? 'ตั้งค่า Sheet ID' : 'เชื่อมต่อ Google Sheet ID'}
                 </button>
                 {sheetConnection && (
-                  <button
-                    type="button"
-                    onClick={onSyncSheetNow}
-                    disabled={isSyncingSheet}
-                    className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:bg-slate-800 dark:text-emerald-300"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${isSyncingSheet ? 'animate-spin' : ''}`} />
-                    ซิงค์
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={onSyncSheetNow}
+                      disabled={isSyncingSheet}
+                      className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-800 dark:bg-slate-800 dark:text-emerald-300"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${isSyncingSheet ? 'animate-spin' : ''}`} />
+                      ซิงค์
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onCopyShareUrl}
+                      className="inline-flex min-h-[30px] w-full items-center justify-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/50 dark:text-blue-300"
+                    >
+                      <Share2 className="h-3 w-3" />
+                      คัดลอกลิงก์ส่งต่อให้ผู้อื่น
+                    </button>
+                  </>
                 )}
               </div>
             </div>

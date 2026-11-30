@@ -1,27 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Link2,
-  LogOut,
   RefreshCw,
+  Share2,
   Sheet,
   Unlink,
   X,
 } from 'lucide-react';
-import {
-  getInMemoryGoogleToken,
-  parseGoogleSheetInput,
-  signInWithGoogleForSheets,
-  signOutGoogleForSheets,
-} from '../lib/googleSheets';
+import { buildGoogleSheetShareUrl, parseGoogleSheetInput } from '../lib/googleSheets';
 import { GoogleSheetConnectionInfo } from '../types/budget';
 
 interface GoogleSheetModalProps {
   isOpen: boolean;
   connection: GoogleSheetConnectionInfo | null;
-  googleUser: User | null;
   isConnecting: boolean;
   onClose: () => void;
   onConnect: (input: {
@@ -44,7 +39,6 @@ const SYNC_INTERVAL_OPTIONS = [
 export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
   isOpen,
   connection,
-  googleUser,
   isConnecting,
   onClose,
   onConnect,
@@ -54,7 +48,7 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
   const [sheetName, setSheetName] = useState('');
   const [autoSyncSeconds, setAutoSyncSeconds] = useState<number>(5);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -62,34 +56,21 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
     setSheetName(connection?.sheetName || '');
     setAutoSyncSeconds(connection?.autoSyncSeconds ?? 5);
     setErrorMsg(null);
+    setCopiedLink(false);
   }, [connection, isOpen]);
 
   if (!isOpen) return null;
 
-  const hasToken = Boolean(googleUser && getInMemoryGoogleToken());
+  const shareUrl = connection ? buildGoogleSheetShareUrl(connection) : '';
 
-  const handleGoogleLogin = async () => {
-    setErrorMsg(null);
-    setAuthLoading(true);
+  const handleCopyShareUrl = async () => {
+    if (!shareUrl) return;
     try {
-      await signInWithGoogleForSheets();
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'ไม่สามารถเข้าสู่ระบบด้วยบัญชี Google ได้';
-      setErrorMsg(msg);
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleGoogleLogout = async () => {
-    setErrorMsg(null);
-    try {
-      await signOutGoogleForSheets();
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2500);
     } catch {
-      // ignore sign-out error
+      setErrorMsg('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาคัดลอกลิงก์จากช่องด้านบนด้วยตนเอง');
     }
   };
 
@@ -235,82 +216,56 @@ export const GoogleSheetModal: React.FC<GoogleSheetModalProps> = ({
           <div className="rounded-xl border border-blue-200/80 bg-blue-50/60 px-3.5 py-2.5 text-[11px] leading-relaxed text-blue-950 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
             <strong>วิธีตั้งค่า Google Sheet ให้เชื่อมต่อได้ทันที:</strong> ในไฟล์ Google Sheets กดปุ่ม{' '}
             <strong>แชร์ (Share)</strong> → เปลี่ยนการเข้าถึงเป็น{' '}
-            <strong>"ทุกคนที่มีลิงก์" (Anyone with the link)</strong> → สิทธิ์ <strong>ผู้มีสิทธิ์อ่าน</strong> แล้วกดเชื่อมต่อได้เลย
-          </div>
-
-          {/* Optional Google Account Sign-In (for private sheets) */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold text-slate-900 dark:text-white">
-                  ชีตส่วนตัว (ไม่เปิดแชร์ลิงก์)
-                </div>
-                <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                  {hasToken && googleUser
-                    ? `เข้าสู่ระบบแล้ว: ${googleUser.email || googleUser.displayName}`
-                    : 'เข้าสู่ระบบ Google เพิ่มเติมเฉพาะกรณีชีตจำกัดสิทธิ์เฉพาะบัญชี'}
-                </div>
-              </div>
-
-              {hasToken ? (
-                <button
-                  type="button"
-                  onClick={handleGoogleLogout}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  ออกจากระบบ
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleGoogleLogin}
-                  disabled={authLoading}
-                  className="gsi-material-button"
-                >
-                  <div className="gsi-material-button-state" />
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg
-                        version="1.1"
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 48 48"
-                        style={{ display: 'block' }}
-                      >
-                        <path
-                          fill="#EA4335"
-                          d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                        />
-                        <path
-                          fill="#4285F4"
-                          d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                        />
-                        <path fill="none" d="M0 0h48v48H0z" />
-                      </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">
-                      {authLoading ? 'กำลังเชื่อมต่อ...' : 'Sign in with Google'}
-                    </span>
-                  </div>
-                </button>
-              )}
-            </div>
+            <strong>"ทุกคนที่มีลิงก์" (Anyone with the link)</strong> → สิทธิ์{' '}
+            <strong>ผู้มีสิทธิ์อ่าน</strong> (หรือใช้{' '}
+            <strong>ไฟล์ → แชร์ → เผยแพร่ไปยังเว็บ</strong>) แล้ววาง Sheet ID หรือ URL ได้เลย
           </div>
 
           {connection && (
-            <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span className="truncate">
-                กำลังเชื่อมต่อ Sheet ID: <strong className="font-mono">{connection.sheetId}</strong>
-              </span>
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span className="truncate">
+                  จดจำการเชื่อมต่อ Sheet ID: <strong className="font-mono">{connection.sheetId}</strong> แล้ว
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                <div className="mb-1.5 flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                  <Share2 className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>ลิงก์ส่งต่อให้ผู้อื่นใช้งานทันที</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    onFocus={(e) => e.currentTarget.select()}
+                    aria-label="ลิงก์ส่งต่อเว็บแอป"
+                    className="min-h-[34px] flex-1 rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-[11px] text-slate-700 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShareUrl()}
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700"
+                  >
+                    {copiedLink ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        คัดลอกแล้ว
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        คัดลอกลิงก์
+                      </>
+                    )}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  ผู้รับลิงก์เปิดเว็บแล้วระบบจะเชื่อมต่อและแสดงข้อมูลจาก Google Sheet นี้ทันทีโดยไม่ต้องกรอก Sheet ID ใหม่
+                </p>
+              </div>
             </div>
           )}
 
